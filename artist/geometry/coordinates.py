@@ -1,10 +1,10 @@
-from typing import cast
-
+from typing import TYPE_CHECKING, cast
 import torch
 
-from artist.field.solar_tower import SolarTower
-from artist.field.tower_target_areas_cylindrical import TowerTargetAreasCylindrical
-from artist.field.tower_target_areas_planar import TowerTargetAreasPlanar
+if TYPE_CHECKING:
+    from artist.field.solar_tower import SolarTower
+    from artist.field.tower_target_areas_cylindrical import TowerTargetAreasCylindrical
+    from artist.field.tower_target_areas_planar import TowerTargetAreasPlanar
 from artist.util import indices
 from artist.util.env import get_device
 
@@ -119,7 +119,7 @@ def normalize_points(points: torch.Tensor) -> torch.Tensor:
 def bitmap_coordinates_to_target_coordinates(
     bitmap_coordinates: torch.Tensor,
     bitmap_resolution: torch.Tensor,
-    solar_tower: SolarTower,
+    solar_tower: "SolarTower",
     target_area_indices: torch.Tensor,
     device: torch.device | None = None,
 ) -> torch.Tensor:
@@ -194,7 +194,7 @@ def bitmap_coordinates_to_target_coordinates(
         planar_indices = target_area_indices[planar_mask]
 
         planar = cast(
-            TowerTargetAreasPlanar,
+            "TowerTargetAreasPlanar",
             solar_tower.target_areas[indices.planar_target_areas],
         )
 
@@ -223,7 +223,7 @@ def bitmap_coordinates_to_target_coordinates(
             - solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
         )
         cylindrical = cast(
-            TowerTargetAreasCylindrical,
+            "TowerTargetAreasCylindrical",
             solar_tower.target_areas[indices.cylindrical_target_areas],
         )
 

@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -9,10 +10,12 @@ from artist.field.heliostat_group import HeliostatGroup
 from artist.geometry import transforms
 from artist.raytracing import blocking, geometry
 from artist.raytracing.sampling import DistortionsDataset, RestrictedDistributedSampler
-from artist.scenario.scenario import Scenario
 from artist.scene.rays import Rays
 from artist.util import indices
 from artist.util.env import get_device
+
+if TYPE_CHECKING:
+    from artist.scenario.scenario import Scenario
 
 log = logging.getLogger(__name__)
 """A logger for the heliostat ray tracer."""
@@ -84,7 +87,7 @@ class HeliostatRayTracer:
 
     def __init__(
         self,
-        scenario: Scenario,
+        scenario: "Scenario",
         heliostat_group: HeliostatGroup,
         occlusion_active: bool = True,
         world_size: int = 1,
