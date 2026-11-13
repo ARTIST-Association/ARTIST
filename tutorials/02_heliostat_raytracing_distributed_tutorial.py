@@ -22,7 +22,9 @@ set_logger_config()
 device = get_device()
 
 # Specify the path to your scenario.h5 file.
-scenario_path = pathlib.Path("/workVERLEIHNIX/mb/ARTIST/dissertation/scenarios/runtime_analysis/ideal_heliostats_10.h5")
+scenario_path = pathlib.Path(
+    "/workVERLEIHNIX/mb/ARTIST/dissertation/scenarios/runtime_analysis/ideal_heliostats_10.h5"
+)
 
 # Set the number of heliostat groups, this is needed for process group assignment.
 number_of_heliostat_groups = Scenario.get_number_of_heliostat_groups_from_hdf5(
@@ -142,7 +144,7 @@ with setup_distributed_environment(
             )
 
             # Perform heliostat-based ray tracing.
-            bitmaps_per_heliostat, _= ray_tracer.trace_rays(
+            bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions,
                 active_heliostats_mask=active_heliostats_mask,
                 target_area_indices=target_area_indices,
@@ -172,7 +174,9 @@ with setup_distributed_environment(
 
             # Get the flux distributions per target.
             bitmaps_per_target = ray_tracer.get_bitmaps_per_target(
-                bitmaps_per_heliostat=bitmaps_per_heliostat[sample_indices_for_local_rank],
+                bitmaps_per_heliostat=bitmaps_per_heliostat[
+                    sample_indices_for_local_rank
+                ],
                 target_area_indices=target_area_indices[sample_indices_for_local_rank],
                 device=device,
             )

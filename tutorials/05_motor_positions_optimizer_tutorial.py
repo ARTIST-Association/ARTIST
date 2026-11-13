@@ -22,6 +22,7 @@ torch.cuda.manual_seed(7)
 # Skip to line 124 for the tutorial code.
 #############################################################################################################
 
+
 def create_flux(label: str, resolution: torch.Tensor) -> torch.Tensor:
     """
     Create flux.
@@ -147,18 +148,19 @@ def plot_flux(
         "c) Target distribution",
     ]
 
-    all_vals = torch.cat( 
-        [ 
-            torch.cat([x.flatten() for x in flux_before]), 
-            torch.cat([x.flatten() for x in flux_after]), 
-            torch.cat([x.flatten() for x in flux_target]), 
-        ] 
-        ) 
-    vmin = all_vals.min().item() 
+    all_vals = torch.cat(
+        [
+            torch.cat([x.flatten() for x in flux_before]),
+            torch.cat([x.flatten() for x in flux_after]),
+            torch.cat([x.flatten() for x in flux_target]),
+        ]
+    )
+    vmin = all_vals.min().item()
     vmax = all_vals.max().item()
 
     fig, axes = plt.subplots(
-        1, 3,
+        1,
+        3,
         figsize=(5, 2.5),
         constrained_layout=True,
     )
@@ -187,7 +189,7 @@ def plot_flux(
             ax.text(
                 0.5,
                 -0.04,
-                f"{title}\nIntegrated flux: {(flux.sum().item()/1000):.2f} kW",
+                f"{title}\nIntegrated flux: {(flux.sum().item() / 1000):.2f} kW",
                 transform=ax.transAxes,
                 ha="center",
                 va="top",
@@ -288,10 +290,12 @@ with setup_distributed_environment(
             for heliostat_group, control_points, deviation_parameters in zip(
                 scenario.heliostat_field.heliostat_groups,
                 reconstructed_nurbs_control_points,
-                reconstructed_kinematics
+                reconstructed_kinematics,
             ):
                 heliostat_group.nurbs_control_points = control_points
-                heliostat_group.kinematics.rotation_deviation_parameters = deviation_parameters
+                heliostat_group.kinematics.rotation_deviation_parameters = (
+                    deviation_parameters
+                )
             scenario.heliostat_field.update_surfaces(device=device)
 
     bitmap_resolution = torch.tensor([256, 256], device=device)
@@ -302,7 +306,7 @@ with setup_distributed_environment(
     # Set incident ray direction.
     incident_ray_direction = torch.tensor([0.0, 1.0, 0.0, 0.0], device=device)
     # Set target area.
-    target_area_index = 0 
+    target_area_index = 0
     # Set target flux integral.
     canting_norm = (
         torch.norm(scenario.heliostat_field.heliostat_groups[0].canting[0], dim=1)[0]
@@ -362,8 +366,4 @@ print(f"rank {ddp_setup['rank']}, final loss {final_loss}")
 
 flux_after = create_flux(label="after", resolution=bitmap_resolution)
 
-plot_flux(
-    flux_before=flux_before,
-    flux_after=flux_after,
-    flux_target=ground_truth
-)
+plot_flux(flux_before=flux_before, flux_after=flux_after, flux_target=ground_truth)

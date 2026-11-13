@@ -4,20 +4,17 @@ import logging
 import pathlib
 
 import h5py
-from matplotlib.ticker import FormatStrFormatter
-import paint.util.paint_mappings as paint_mappings
 import torch
 from matplotlib import pyplot as plt
+from matplotlib.ticker import FormatStrFormatter
 
-from artist.field import HeliostatGroup
 from artist.flux import bitmap
 from artist.io import (
     CalibrationDataParser,
     PaintCalibrationDataParser,
-    paint_scenario_parser,
 )
 from artist.optim import KinematicsReconstructor
-from artist.optim.loss import AngleLoss, FocalSpotLoss
+from artist.optim.loss import AngleLoss
 from artist.raytracing import HeliostatRayTracer
 from artist.scenario import Scenario
 from artist.util import constants, indices, set_logger_config
@@ -30,6 +27,7 @@ torch.cuda.manual_seed(7)
 # Define helper functions for the plots.
 # Skip to line 335 for the tutorial code.
 #############################################################################################################
+
 
 def create_fluxes(
     data_parser: CalibrationDataParser,
@@ -190,15 +188,12 @@ def plot_fluxes(
         normalized = {
             "before": flux_before
             / flux_before.sum(dim=dims, keepdim=True).clamp_min(eps),
-            "after": flux_after
-            / flux_after.sum(dim=dims, keepdim=True).clamp_min(eps),
+            "after": flux_after / flux_after.sum(dim=dims, keepdim=True).clamp_min(eps),
             "measured": flux_measured
             / flux_measured.sum(dim=dims, keepdim=True).clamp_min(eps),
         }
 
-        all_values = torch.cat(
-            [tensor.flatten() for tensor in normalized.values()]
-        )
+        all_values = torch.cat([tensor.flatten() for tensor in normalized.values()])
 
         vmin = all_values.min().item()
         vmax = all_values.max().item()
@@ -319,9 +314,7 @@ def plot_fluxes(
             fontsize=fontsize,
         )
         cbar.ax.tick_params(labelsize=fontsize)
-        cbar.ax.yaxis.set_major_formatter(
-            FormatStrFormatter("%.1e")
-        )
+        cbar.ax.yaxis.set_major_formatter(FormatStrFormatter("%.1e"))
 
         plt.savefig(
             f"reconstruction_kinematics_group_{group_index}.png",
@@ -442,8 +435,8 @@ with setup_distributed_environment(
             scenario_file=scenario_file,
             change_number_of_control_points_per_facet=torch.tensor(
                 [7, 7], device=device
-            ), 
-            device=device
+            ),
+            device=device,
         )
 
     resolution = torch.tensor([256, 256], device=device)
@@ -517,5 +510,5 @@ plot_fluxes(
     fluxes_before=bitmaps_before,
     fluxes_after=bitmaps_after,
     fluxes_measured=bitmaps_measured,
-    flux_labels=flux_labels
+    flux_labels=flux_labels,
 )

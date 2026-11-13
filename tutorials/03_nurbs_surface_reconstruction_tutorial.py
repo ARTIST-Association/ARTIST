@@ -4,15 +4,14 @@ import logging
 import pathlib
 
 import h5py
-from matplotlib.ticker import FormatStrFormatter
 import torch
 from matplotlib import pyplot as plt
+from matplotlib.ticker import FormatStrFormatter
 
 from artist.flux import bitmap
 from artist.io import (
     CalibrationDataParser,
     PaintCalibrationDataParser,
-    paint_scenario_parser,
 )
 from artist.optim import SurfaceReconstructor
 from artist.optim.loss import KLDivergenceLoss
@@ -29,11 +28,12 @@ torch.cuda.manual_seed(7)
 # Skip to line 270 for the tutorial code.
 #############################################################################################################
 
+
 def create_fluxes(
     data_parser: CalibrationDataParser,
     heliostat_data_mapping: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
     resolution: torch.Tensor,
-    align_method: str
+    align_method: str,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[str]]:
     """
     Create data to plot the heliostat fluxes.
@@ -174,10 +174,16 @@ def plot_fluxes(
     for group_index, (flux_before, flux_after, flux_measured, flux_label) in enumerate(
         zip(fluxes_before, fluxes_after, fluxes_measured, flux_labels)
     ):
-        normalized_after = flux_after / flux_after.sum(dim=dims, keepdim=True).clamp_min(eps)
-        normalized_measured = flux_measured / flux_measured.sum(dim=dims, keepdim=True).clamp_min(eps)
-        normalized_before = flux_before / flux_after.sum(dim=dims, keepdim=True).clamp_min(eps)
-        
+        normalized_after = flux_after / flux_after.sum(
+            dim=dims, keepdim=True
+        ).clamp_min(eps)
+        normalized_measured = flux_measured / flux_measured.sum(
+            dim=dims, keepdim=True
+        ).clamp_min(eps)
+        normalized_before = flux_before / flux_after.sum(
+            dim=dims, keepdim=True
+        ).clamp_min(eps)
+
         all_vals = torch.cat(
             [
                 torch.cat([x.flatten() for x in normalized_before]),
@@ -191,11 +197,7 @@ def plot_fluxes(
         n_heliostats = len(flux_before)
         n_cols = 3
 
-        fig, axes = plt.subplots(
-            nrows=n_heliostats,
-            ncols=n_cols,
-            figsize=(4, 3)
-        )
+        fig, axes = plt.subplots(nrows=n_heliostats, ncols=n_cols, figsize=(4, 3))
 
         if n_heliostats == 1:
             axes = axes[None, :]
@@ -256,7 +258,7 @@ def plot_fluxes(
             fontsize=fontsize,
         )
         cbar.ax.tick_params(labelsize=fontsize)
-        cbar.ax.yaxis.set_major_formatter(FormatStrFormatter('%.1e'))
+        cbar.ax.yaxis.set_major_formatter(FormatStrFormatter("%.1e"))
 
         plt.savefig(
             f"reconstruction_surfaces_group_{group_index}.png",
@@ -398,14 +400,16 @@ with setup_distributed_environment(
     resolution = torch.tensor([256, 256], device=device)
 
     # Visualize the surfaces and flux distributions from the initial heliostats.
-    bitmaps_before, bitmaps_before_uncropped, bitmaps_measured, heliostat_names = create_fluxes(
-        data_parser=PaintCalibrationDataParser(sample_limit=1),
-        heliostat_data_mapping=[
-            (heliostat[0], heliostat[1][-1:], heliostat[2][-1:])
-            for heliostat in heliostat_data_mapping
-        ],
-        resolution=resolution,
-        align_method="incident_ray"
+    bitmaps_before, bitmaps_before_uncropped, bitmaps_measured, heliostat_names = (
+        create_fluxes(
+            data_parser=PaintCalibrationDataParser(sample_limit=1),
+            heliostat_data_mapping=[
+                (heliostat[0], heliostat[1][-1:], heliostat[2][-1:])
+                for heliostat in heliostat_data_mapping
+            ],
+            resolution=resolution,
+            align_method="incident_ray",
+        )
     )
 
     # Create the surface reconstructor.
@@ -434,7 +438,7 @@ bitmaps_after, bitmaps_after_uncropped, bitmaps_measured, flux_labels = create_f
         for heliostat in heliostat_data_mapping
     ],
     resolution=resolution,
-    align_method="incident_ray"
+    align_method="incident_ray",
 )
 
 plot_fluxes(
