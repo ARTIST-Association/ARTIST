@@ -873,9 +873,7 @@ def full_field_optimizations(
         optimization_configuration_kinematics = {
             constants.optimization: {
                 constants.initial_learning_rate: float(
-                    kinematics_config[
-                        constants.initial_learning_rate
-                    ]
+                    kinematics_config[constants.initial_learning_rate]
                 ),
                 constants.tolerance: 1e-5,
                 constants.max_epoch: int(kinematics_config[constants.max_epoch]),
