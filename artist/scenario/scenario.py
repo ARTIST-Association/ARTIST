@@ -102,7 +102,6 @@ class Scenario:
             return scenario_file[constants.number_of_heliostat_groups][()]
 
     @classmethod
-    @track_runtime(runtime_log)
     def load_scenario_from_hdf5(
         cls,
         scenario_file: h5py.File,
