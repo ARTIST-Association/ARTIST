@@ -172,9 +172,10 @@ class RigidBody(Kinematics):
         )
 
         # The surface points and normals are always sampled from a model (converted NURBS from deflectometry or ideal NURBS) that lays
-        # flat on the ground, i.e., the surface normals are pointing upwards [0.0, 0.0, 1.0]. Since the kinematics in ARTIST expects the
-        # points and normals to be initially oriented to the south, an extra rotation needs to be applied. The orientations of the
-        # two systems are defined here.
+        # flat on the ground, i.e., the surface normals are pointing upwards [0.0, 0.0, 1.0]. The kinematics model below is formulated
+        # in a heliostat-local frame in which the mirror normal in the reference pose points south (0, -1, 0). The flat surface is
+        # therefore first rotated into this local reference pose. This offset is the same for every heliostat, and since its rotation
+        # axis is exactly the east axis, the decomposition into rotate_e/rotate_n/rotate_u is exact here.
         self.kinematics_standard_orientation = torch.tensor(
             [0.0, -1.0, 0.0, 0.0], device=device
         )
@@ -183,7 +184,7 @@ class RigidBody(Kinematics):
         )
         east_angles, north_angles, up_angles = rotations.decompose_rotations(
             initial_vector=sampled_surface_orientation,
-            target_vector=self.kinematics_standard_orientation,
+            target_vector=self.kinematics_standard_orientation[None],
         )
         self.initial_orientation_offsets = (
             transforms.rotate_e(e=east_angles, device=device)
@@ -192,6 +193,62 @@ class RigidBody(Kinematics):
         )
 
         self.homogeneous_origin = torch.tensor([0.0, 0.0, 0.0, 1.0], device=device)
+
+        # Heliostats whose initial orientation is not south are modeled as heliostats whose whole pedestal (both joint axes,
+        # the reference direction and the deviation parameters) is rotated about the up axis, so that the local reference
+        # direction (south) points along the horizontal part of the initial orientation. A heliostat with initial
+        # orientation (0, -1, 0) gets the identity, i.e., the behavior for the existing north field is unchanged.
+        # Only the horizontal part of the initial orientation is used: it defines the yaw of the pedestal.
+        horizontal_norm = torch.linalg.norm(
+            initial_orientations[:, [indices.e, indices.n]], dim=-1
+        )
+        if torch.any(horizontal_norm < 1e-6):
+            raise ValueError(
+                "Initial orientations need a non-zero horizontal (east/north) component to define the pedestal yaw."
+            )
+        
+
+    @staticmethod
+    def _pedestal_rotations(
+        initial_orientations: torch.Tensor, epsilon: float = 1e-8
+    ) -> torch.Tensor:
+        """
+        Compute the rotation about the up axis that maps the local reference direction (south) onto the initial orientation.
+
+        Only the horizontal (east, north) part of the initial orientations is used. The matrix is built explicitly,
+        so it does not depend on the sign convention of ``transforms.rotate_u``.
+
+        Parameters
+        ----------
+        initial_orientations : torch.Tensor
+            The initial orientations.
+            Shape is ``[number_of_heliostats, 4]``.
+        epsilon : float
+            Small value to avoid divisions by zero (default is 1e-8).
+
+        Returns
+        -------
+        torch.Tensor
+            The pedestal rotations as homogeneous matrices, with ``R @ (0, -1, 0, 0) = (d_e, d_n, 0, 0)``.
+            Shape is ``[number_of_heliostats, 4, 4]``.
+        """
+        horizontal = torch.nn.functional.normalize(
+            initial_orientations[:, [indices.e, indices.n]], p=2, dim=-1, eps=epsilon
+        )
+        d_e = horizontal[:, 0]
+        d_n = horizontal[:, 1]
+        zeros = torch.zeros_like(d_e)
+        ones = torch.ones_like(d_e)
+        return torch.stack(
+            [
+                torch.stack([-d_n, -d_e, zeros, zeros], dim=-1),
+                torch.stack([d_e, -d_n, zeros, zeros], dim=-1),
+                torch.stack([zeros, zeros, ones, zeros], dim=-1),
+                torch.stack([zeros, zeros, zeros, ones], dim=-1),
+            ],
+            dim=-2,
+        )
+
 
     def _compute_orientations_from_motor_positions(
         self,
@@ -228,13 +285,13 @@ class RigidBody(Kinematics):
 
         initial_orientations = torch.eye(4, device=device)[None]
 
-        # Account for positions.
+        # Account for positions and for the pedestal yaw (rotates the whole kinematic chain about the up axis).
         initial_orientations = initial_orientations @ transforms.translate_enu(
             e=self.active_heliostat_positions[:, indices.e],
             n=self.active_heliostat_positions[:, indices.n],
             u=self.active_heliostat_positions[:, indices.u],
             device=device,
-        )
+        ) @ self._pedestal_rotations(self.active_initial_orientations)
 
         joint_rotations = torch.zeros(
             (
@@ -371,6 +428,13 @@ class RigidBody(Kinematics):
         #
         # This is inverted in the following, where
         # θ1 and θ2 are the two unknowns of this inverse problem we want to find out.
+        #
+        # The model above lives in the heliostat-local frame. The world normal is n_world = P * n with the pedestal
+        # yaw P, so the desired world normal is first rotated into the local frame: n = P^T * n_world.
+        normals = (
+            self._pedestal_rotations(self.active_initial_orientations).transpose(-1, -2)
+            @ normals[:, :, None]
+        )[:, :, indices.squeeze_index]
 
         first_rotation_axis_deviations = transforms.rotate_n(
             n=self.active_rotation_deviation_parameters[:, indices.first_joint_tilt_n],
@@ -478,34 +542,63 @@ class RigidBody(Kinematics):
             device=device,
         )
 
-        # Determine valid solution. Prefer motor_positions_1 when valid, otherwise use motor_positions_2.
-        min_pos = self.actuators.active_non_optimizable_parameters[
-            :, indices.actuator_min_motor_position
-        ]
-        max_pos = self.actuators.active_non_optimizable_parameters[
-            :, indices.actuator_max_motor_position
-        ]
-        valid_1 = (motor_positions_1 >= min_pos) & (motor_positions_1 <= max_pos)
-        valid_2 = (motor_positions_2 >= min_pos) & (motor_positions_2 <= max_pos)
+        min_pos = self.actuators.active_non_optimizable_parameters[:, indices.actuator_min_motor_position]
+        max_pos = self.actuators.active_non_optimizable_parameters[:, indices.actuator_max_motor_position]
 
-        solution_1_valid = valid_1.all(dim=1)
-        solution_2_valid = valid_2.all(dim=1)
+        def limit_violation(motor_positions: torch.Tensor) -> torch.Tensor:
+            # 0 if within limits, otherwise the summed distance outside the limits.
+            return (
+                torch.relu(min_pos - motor_positions) + torch.relu(motor_positions - max_pos)
+            ).sum(dim=1)
 
-        # Detect active heliostats where neither solution works.
-        invalid_rows = torch.nonzero(~(solution_1_valid | solution_2_valid))[
-            :, indices.squeeze_index
-        ]
+        violation_1 = limit_violation(motor_positions_1)
+        violation_2 = limit_violation(motor_positions_2)
 
+        # Prefer the solution that violates the limits less. If both are equally valid
+        # (usually both 0), prefer the non-flipped branch with the smaller second joint angle.
+        choose_1 = (violation_1 < violation_2) | (
+            (violation_1 == violation_2)
+            & (second_joint_angle_1.abs() <= second_joint_angle_2.abs())
+        )
+
+        invalid_rows = torch.nonzero(torch.minimum(violation_1, violation_2) > 0)[:, indices.squeeze_index]
         if invalid_rows.numel() > 0:
             log.warning(
-                f"No valid motor position combination for active heliostat number(s): {invalid_rows.tolist()}."
+                f"No motor position combination within limits for active heliostat number(s): "
+                f"{invalid_rows.tolist()}. Using the solution closest to the limits."
             )
 
-        motor_positions = torch.where(
-            solution_1_valid[:, None],
-            motor_positions_1,
-            motor_positions_2,
-        )
+        motor_positions = torch.where(choose_1[:, None], motor_positions_1, motor_positions_2)
+
+
+        # # Determine valid solution. Prefer motor_positions_1 when valid, otherwise use motor_positions_2.
+        # min_pos = self.actuators.active_non_optimizable_parameters[
+        #     :, indices.actuator_min_motor_position
+        # ]
+        # max_pos = self.actuators.active_non_optimizable_parameters[
+        #     :, indices.actuator_max_motor_position
+        # ]
+        # valid_1 = (motor_positions_1 >= min_pos) & (motor_positions_1 <= max_pos)
+        # valid_2 = (motor_positions_2 >= min_pos) & (motor_positions_2 <= max_pos)
+
+        # solution_1_valid = valid_1.all(dim=1)
+        # solution_2_valid = valid_2.all(dim=1)
+
+        # # Detect active heliostats where neither solution works.
+        # invalid_rows = torch.nonzero(~(solution_1_valid | solution_2_valid))[
+        #     :, indices.squeeze_index
+        # ]
+
+        # if invalid_rows.numel() > 0:
+        #     log.warning(
+        #         f"No valid motor position combination for active heliostat number(s): {invalid_rows.tolist()}."
+        #     )
+
+        # motor_positions = torch.where(
+        #     solution_1_valid[:, None],
+        #     motor_positions_1,
+        #     motor_positions_2,
+        # )
 
         return motor_positions
 
@@ -584,13 +677,13 @@ class RigidBody(Kinematics):
         )
         last_iteration_loss = None
 
-        for _ in range(max_num_iterations):
-            # Forward kinematics to get orientation from initial motor positions.
-            orientations = self._compute_orientations_from_motor_positions(
-                motor_positions=motor_positions,
-                device=device,
-            )
+        # Forward kinematics to get orientation from initial motor positions.
+        orientations = self._compute_orientations_from_motor_positions(
+            motor_positions=motor_positions,
+            device=device,
+        )
 
+        for _ in range(max_num_iterations):
             # The kinematic system is calibrated such that the mirror normals point south (0, -1, 0) ENU in its reference position.
             concentrator_normals = orientations @ self.kinematics_standard_orientation
             concentrator_origins = orientations @ self.homogeneous_origin
@@ -629,6 +722,12 @@ class RigidBody(Kinematics):
             # Use inverse kinematics to update motor positions given the desired normal vector.
             motor_positions = self._compute_motor_positions_from_normal(
                 normals=desired_concentrator_normals, device=device
+            )
+            # Keep orientations consistent with the latest motor positions (also when the loop
+            # ends because max_num_iterations is reached).
+            orientations = self._compute_orientations_from_motor_positions(
+                motor_positions=motor_positions,
+                device=device,
             )
 
         self.active_motor_positions = motor_positions
