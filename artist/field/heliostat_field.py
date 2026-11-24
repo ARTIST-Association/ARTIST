@@ -480,22 +480,27 @@ class HeliostatField:
                     else cast(torch.Tensor, prototype_actuators[key]).to(cpu),
                 )
 
-            # As before, the surface points are evaluated from the control points in the file, the changed
-            # control points only replace the stored control points.
-            group[constants.evaluation_control_points] = group[
-                constants.facet_control_points
-            ]
             if change_number_of_control_points_per_facet is not None:
                 group[constants.facet_control_points] = torch.stack(
                     [
                         create_planar_nurbs_control_points(
                             number_of_control_points=change_number_of_control_points_per_facet,
                             canting=canting,
+                            degrees=degrees[0],   # Assumption: all facets share the same degree.
                             device=cpu,
                         )
-                        for canting in group[constants.facets_canting]
+                        for canting, degrees in zip(group[constants.facets_canting], group[constants.facet_degrees])
                     ]
                 )
+                if rank == 0:
+                    log.info(
+                        f"Replacing stored control points by ideal planar control points "
+                        f"({change_number_of_control_points_per_facet.tolist()} per facet) for group "
+                        f"{kinematics_type}_{actuator_type}; surface points are re-evaluated from these."
+                    )
+            group[constants.evaluation_control_points] = group[
+                constants.facet_control_points
+            ]
             groups[f"{kinematics_type}_{actuator_type}"] = group
 
         if rank == 0:
