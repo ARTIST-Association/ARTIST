@@ -308,7 +308,6 @@ class HeliostatRayTracer:
         incident_ray_directions: torch.Tensor,
         target_area_indices: torch.Tensor,
         ray_extinction_factor: float,
-        mirror_reflectivity: float,
         device: torch.device,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
@@ -502,7 +501,7 @@ class HeliostatRayTracer:
         )
 
         optical_loss_factor = (
-            mirror_reflectivity * atmospheric_attenuation * cosine_factor
+            self.heliostat_group.mirror_reflectivity * atmospheric_attenuation * cosine_factor
         )
 
         intensities = (
@@ -536,7 +535,6 @@ class HeliostatRayTracer:
         active_heliostats_mask: torch.Tensor,
         target_area_indices: torch.Tensor,
         ray_extinction_factor: float = 0.0,
-        mirror_reflectivity: float = 0.935,
         shading_cache: dict[int, tuple[torch.Tensor, torch.Tensor]] | None = None,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -573,7 +571,6 @@ class HeliostatRayTracer:
                 incident_ray_directions,
                 target_area_indices,
                 ray_extinction_factor,
-                mirror_reflectivity,
                 device,
             )
             # In-place index_copy_ only saves the index for backward.
@@ -588,7 +585,6 @@ class HeliostatRayTracer:
         active_heliostats_mask: torch.Tensor,
         target_area_indices: torch.Tensor,
         ray_extinction_factor: float = 0.0,
-        mirror_reflectivity: float = 0.935,
         shading_cache: dict[int, tuple[torch.Tensor, torch.Tensor]] | None = None,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -640,7 +636,6 @@ class HeliostatRayTracer:
                 incident_ray_directions,
                 target_area_indices,
                 ray_extinction_factor,
-                mirror_reflectivity,
                 device,
             )
             flux_per_target.index_add_(
@@ -683,25 +678,32 @@ class HeliostatRayTracer:
         """
         device = get_device(device=device)
 
-        rotations = transforms.rotate_distortions(
-            u=distortion_u, e=distortion_e, device=device
-        )
+        if self.heliostat_group.mirror_roughness > 0:
+            sigma_extra = self.heliostat_group.mirror_roughness * 1e-3
+            distortion_u = distortion_u + sigma_extra * torch.randn_like(distortion_u)
+            distortion_e = distortion_e + sigma_extra * torch.randn_like(distortion_e)
 
-        scattered_rays = (
-            rotations
-            @ original_ray_direction.unsqueeze(indices.number_rays_per_point).unsqueeze(
-                -1
-            )
-        ).squeeze(-1)
+        ray_directions = original_ray_direction[:, None, :, :3]
+        up = torch.tensor([0.0, 0.0, 1.0], device=device).expand_as(ray_directions)
+        east = torch.tensor([1.0, 0.0, 0.0], device=device).expand_as(ray_directions)
+        
+        # Orthonormal basis perpendicular to each ray.
+        # East axis as fallback for (nearly) vertical rays.
+        t1 = torch.linalg.cross(up, ray_directions, dim=-1)
+        t1 = torch.where(t1.norm(dim=-1, keepdim=True) < 1e-6, torch.linalg.cross(east, ray_directions, dim=-1), t1)
+        t1 = torch.nn.functional.normalize(t1, dim=-1)
+        t2 = torch.linalg.cross(t1, ray_directions, dim=-1)
+
+        scattered = torch.nn.functional.normalize(
+            ray_directions + torch.tan(distortion_u)[..., None] * t1 + torch.tan(distortion_e)[..., None] * t2, dim=-1
+        )
+        scattered = torch.cat([scattered, torch.zeros_like(scattered[..., :1])], dim=-1)
 
         return Rays(
-            ray_directions=scattered_rays,
-            ray_magnitudes=torch.full(
-                (scattered_rays.shape[: indices.ray_directions]),
-                self.ray_magnitude,
-                device=device,
-            ),
+            ray_directions=scattered,
+            ray_magnitudes=torch.full(scattered.shape[:-1], self.ray_magnitude, device=device),
         )
+
 
     def get_bitmaps_per_target(
         self,
