@@ -36,6 +36,13 @@ class HeliostatGroup:
     surface_normals : torch.Tensor
         The surface normals of all heliostats in the group.
         Shape is ``[number_of_heliostats, number_of_combined_surface_normals_all_facets, 4]``.
+    canting : torch.Tensor
+        The canting vectors of all facets of all heliostats in the group. The two vectors per facet span the
+        facet in its local in-plane directions; their norms encode half the facet width and height.
+        Shape is ``[number_of_heliostats, number_of_facets_per_heliostat, 2, 4]``.
+    facet_translations : torch.Tensor
+        The translation vectors of all facets of all heliostats in the group, relative to the heliostat center.
+        Shape is ``[number_of_heliostats, number_of_facets_per_heliostat, 4]``.
     initial_orientations : torch.Tensor
         The initial orientations of all heliostats in the group.
         Shape is ``[number_of_heliostats, 4]``.
@@ -52,6 +59,15 @@ class HeliostatGroup:
     active_heliostats_mask : torch.Tensor
         A mask defining which heliostats are activated.
         Shape is ``[number_of_heliostats]``.
+    active_positions : torch.Tensor
+        The positions of all active heliostats in the group.
+        Shape is ``[number_of_active_heliostats, 4]``.
+    active_canting : torch.Tensor
+        The canting vectors of all facets of all active heliostats in the group.
+        Shape is ``[number_of_active_heliostats, number_of_facets_per_heliostat, 2, 4]``.
+    active_facet_translations : torch.Tensor
+        The facet translation vectors of all active heliostats in the group.
+        Shape is ``[number_of_active_heliostats, number_of_facets_per_heliostat, 4]``.
     active_surface_points : torch.Tensor
         The surface points of all active heliostats in the group, these can be aligned.
         Shape is ``[number_of_active_heliostats, number_of_combined_surface_points_all_facets, 4]``.
@@ -65,8 +81,17 @@ class HeliostatGroup:
         The preferred reflection directions of all heliostats in the group.
         Shape is ``[number_of_active_heliostats, number_of_combined_surface_normals_all_facets, 4]``.
     heliostat_dimensions : torch.Tensor
-        Width and height of all heliostats in the group.
+        Width and height of all heliostats in the group, i.e. the extent of the mirror from the outer edge of
+        the outermost facet on one side to the other, computed from the facet translations and canting vectors
+        of the first heliostat. Works for any facet layout, assuming all facets have the same size, their
+        canting vectors are aligned with the local east and north axes, and all heliostats in the group have
+        the same shape.
         Shape is ``[2]``.
+    mirror_roughness : float
+        Additional scattering of the reflected rays in mrad (standard deviation per direction).
+        A surface property independent of the sun shape (default is 1.0).
+    mirror_reflectivity : float
+        The fraction of the incident power that is reflected by the mirror surface, between 0 and 1 (default is 0.935).
 
     Methods
     -------
@@ -144,6 +169,9 @@ class HeliostatGroup:
         self.active_heliostats_mask = torch.zeros(
             self.number_of_heliostats, device=device
         )
+        self.active_positions = torch.zeros(
+            self.number_of_heliostats, device=device
+        )
         self.active_surface_points = torch.empty_like(
             self.surface_points, device=device
         )
@@ -164,7 +192,11 @@ class HeliostatGroup:
         # Use canting of first heliostat in each group to determine the heliostat
         # dimension under the assumption that all heliostats have the same shape.
         canting_norm = (torch.norm(self.canting[0], dim=1)[0])[:2]
-        self.heliostat_dimensions = (canting_norm * 4) + 0.02
+        extent = self.facet_translations[0, :, :2].abs().amax(dim=0) + canting_norm
+        self.heliostat_dimensions = 2 * extent
+
+        self.mirror_roughness = 1.0
+        self.mirror_reflectivity = 0.935
 
     def align_surfaces_with_incident_ray_directions(
         self,
@@ -263,6 +295,9 @@ class HeliostatGroup:
 
         self.number_of_active_heliostats = active_heliostats_mask.sum().item()
         self.active_heliostats_mask = active_heliostats_mask
+        self.active_positions = self.positions.repeat_interleave(
+            active_heliostats_mask, dim=0
+        )
         self.active_surface_points = self.surface_points.repeat_interleave(
             active_heliostats_mask, dim=0
         )
