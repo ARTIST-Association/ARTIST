@@ -205,6 +205,8 @@ def start_optimize(
         save_dir = pathlib.Path(data_dir)
         os.makedirs(save_dir, exist_ok=True)
         torch.save(results, save_dir / f"optimization_{case}_{int(time.time())}.pt")
+        if ddp_setup["is_distributed"]:
+            torch.distributed.barrier()
 
 
 def main() -> None:
