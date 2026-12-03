@@ -18,7 +18,7 @@ from artist.nurbs.utils import (
 )
 from artist.raytracing import blocking
 from artist.util import constants, indices, type_registry
-from artist.util.config import SurfaceConfig
+from artist.util.config import MirrorConfig, SurfaceConfig
 from artist.util.env import get_device
 
 log = logging.getLogger(__name__)
@@ -94,6 +94,7 @@ class HeliostatField:
         change_number_of_control_points_per_facet: torch.Tensor | None = None,
         device: torch.device | None = None,
         surface_evaluation_chunk_size: int = 1024,
+        mirror_config: MirrorConfig | None = None,
     ) -> Self:
         """
         Load a heliostat field from an HDF5 file.
@@ -128,6 +129,8 @@ class HeliostatField:
         surface_evaluation_chunk_size : int
             The maximum number of heliostats whose surfaces are evaluated in one batched NURBS evaluation
             (default is 1024). Larger values are faster but need more memory on the device.
+        mirror_config : MirrorConfig | None
+            The optical mirror properties of all heliostats (default is None). If None, the defaults are used.
 
         Raises
         ------
@@ -184,6 +187,9 @@ class HeliostatField:
                                 (groups[group_key][key], value)
                             )
 
+        # The optical mirror properties apply to all heliostats.
+        if mirror_config is None:
+            mirror_config = MirrorConfig()
         heliostat_groups = []
         for group_key, group in groups.items():
             number_of_heliostats = len(group[constants.names])
@@ -225,6 +231,8 @@ class HeliostatField:
                     actuator_parameters_optimizable=group[
                         constants.actuator_parameters_optimizable
                     ].to(device),
+                    mirror_roughness=mirror_config.mirror_roughness,
+                    mirror_reflectivity=mirror_config.mirror_reflectivity,
                     device=device,
                 )
             )

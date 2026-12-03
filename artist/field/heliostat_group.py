@@ -3,7 +3,7 @@
 import torch
 
 from artist.field.kinematics import Kinematics
-from artist.util import indices
+from artist.util import constants, indices
 from artist.util.env import get_device
 
 
@@ -89,9 +89,9 @@ class HeliostatGroup:
         Shape is ``[2]``.
     mirror_roughness : float
         Additional scattering of the reflected rays in mrad (standard deviation per direction).
-        A surface property independent of the sun shape (default is 1.0).
+        A surface property independent of the sun shape.
     mirror_reflectivity : float
-        The fraction of the incident power that is reflected by the mirror surface, between 0 and 1 (default is 0.935).
+        The fraction of the incident power that is reflected by the mirror surface, between 0 and 1.
 
     Methods
     -------
@@ -114,6 +114,8 @@ class HeliostatGroup:
         initial_orientations: torch.Tensor,
         nurbs_control_points: torch.Tensor,
         nurbs_degrees: torch.Tensor,
+        mirror_roughness: float = constants.default_mirror_roughness,
+        mirror_reflectivity: float = constants.default_mirror_reflectivity,
         device: torch.device | None = None,
     ) -> None:
         """
@@ -141,6 +143,11 @@ class HeliostatGroup:
         nurbs_degrees : torch.Tensor
             The spline degrees for NURBS surfaces in u and then in v direction, for all heliostats in the group.
             Shape is ``[2]``.
+        mirror_roughness : float
+            Additional scattering of the reflected rays in mrad (standard deviation per direction).
+            A surface property independent of the sun shape (default is 1.0).
+        mirror_reflectivity : float
+            The fraction of the incident power that is reflected by the mirror surface, between 0 and 1 (default is 0.935).
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ``ARTIST`` will automatically select the most appropriate
@@ -195,8 +202,8 @@ class HeliostatGroup:
         extent = self.facet_translations[0, :, :2].abs().amax(dim=0) + canting_norm
         self.heliostat_dimensions = 2 * extent
 
-        self.mirror_roughness = 1.0
-        self.mirror_reflectivity = 0.935
+        self.mirror_roughness = mirror_roughness
+        self.mirror_reflectivity = mirror_reflectivity
 
     def align_surfaces_with_incident_ray_directions(
         self,

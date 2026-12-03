@@ -135,7 +135,15 @@ kinematics_prototype_key = "kinematics"
 """Key to access the kinematics prototype."""
 actuators_prototype_key = "actuator"
 """Key to access the actuators prototype."""
-
+mirror_roughness = "mirror_roughness"
+"""Key to access the mirror roughness of all heliostats."""
+mirror_reflectivity = "mirror_reflectivity"
+"""Key to access the mirror reflectivity of all heliostats."""
+default_mirror_roughness = 1.0
+"""Default additional scattering of the reflected rays in mrad, used if a scenario does not define it."""
+default_mirror_reflectivity = 0.935
+"""Default fraction of incident power reflected by the mirrors, used if a scenario does not define it."""
+ 
 layout_attribute = "layout"
 """Attribute of the heliostat group in a scenario file that names the layout of the heliostats."""
 columnar_layout = "columnar"

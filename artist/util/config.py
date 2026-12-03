@@ -553,6 +553,73 @@ class SurfacePrototypeConfig(SurfaceConfig):
         super().__init__(facet_list=facet_list)
 
 
+class MirrorConfig:
+    """
+    Store the optical properties of the heliostat mirrors, which apply to all heliostats in the scenario.
+
+    The properties are part of the heliostat list configuration and are stored as attributes of the heliostat
+    group in the scenario file.
+
+    Attributes
+    ----------
+    mirror_roughness : float
+        Additional scattering of the reflected rays in mrad (standard deviation per direction).
+        A surface property independent of the sun shape.
+    mirror_reflectivity : float
+        The fraction of the incident power that is reflected by the mirror surface, between 0 and 1.
+
+    Methods
+    -------
+    create_mirror_dict()
+        Create a dictionary containing the optical mirror properties.
+    """
+
+    def __init__(
+        self,
+        mirror_roughness: float = constants.default_mirror_roughness,
+        mirror_reflectivity: float = constants.default_mirror_reflectivity,
+    ) -> None:
+        """
+        Initialize the mirror configuration.
+
+        Parameters
+        ----------
+        mirror_roughness : float
+            Additional scattering of the reflected rays in mrad (standard deviation per direction)
+            (default is ``constants.default_mirror_roughness``).
+        mirror_reflectivity : float
+            The fraction of the incident power that is reflected by the mirror surface, between 0 and 1
+            (default is ``constants.default_mirror_reflectivity``).
+
+        Raises
+        ------
+        ValueError
+            If the mirror roughness is negative or the mirror reflectivity is not between 0 and 1.
+        """
+        if mirror_roughness < 0:
+            raise ValueError(
+                f"The mirror roughness must not be negative, but is {mirror_roughness}."
+            )
+        if not 0 <= mirror_reflectivity <= 1:
+            raise ValueError(
+                f"The mirror reflectivity must be between 0 and 1, but is {mirror_reflectivity}."
+            )
+        self.mirror_roughness = mirror_roughness
+        self.mirror_reflectivity = mirror_reflectivity
+
+    def create_mirror_dict(self) -> dict[str, Any]:
+        """
+        Create a dictionary containing the optical mirror properties.
+
+        Returns
+        -------
+        dict[str, Any]
+            A dictionary containing the optical mirror properties.
+        """
+        return {
+            constants.mirror_roughness: self.mirror_roughness,
+            constants.mirror_reflectivity: self.mirror_reflectivity,
+        }
 class KinematicsDeviations:
     """
     Store the kinematics deviations.
@@ -1203,6 +1270,8 @@ class HeliostatListConfig:
     ----------
     heliostat_list : list[HeliostatConfig]
         The list of heliostats to include.
+    mirror_config : MirrorConfig
+        The optical mirror properties, which apply to all heliostats.
 
     Methods
     -------
@@ -1213,6 +1282,7 @@ class HeliostatListConfig:
     def __init__(
         self,
         heliostat_list: list[HeliostatConfig],
+        mirror_config: MirrorConfig | None = None,
     ) -> None:
         """
         Initialize the heliostat list configuration.
@@ -1221,8 +1291,14 @@ class HeliostatListConfig:
         ----------
         heliostat_list : list[HeliostatConfig]
             The list of heliostats to include.
+        mirror_config : MirrorConfig | None
+            The optical mirror properties, which apply to all heliostats (default is None).
+            If None, the default mirror roughness and reflectivity are used.
         """
         self.heliostat_list = heliostat_list
+        self.mirror_config = (
+            mirror_config if mirror_config is not None else MirrorConfig()
+        )
 
     def create_heliostat_list_dict(self) -> dict[str, Any]:
         """

@@ -254,6 +254,7 @@ class Scenario:
             change_number_of_control_points_per_facet=change_number_of_control_points_per_facet,
             device=device,
             surface_evaluation_chunk_size=surface_evaluation_chunk_size,
+            mirror_config=h5_scenario_parser.mirror_config(scenario_file=scenario_file),
         )
 
         return cls(
