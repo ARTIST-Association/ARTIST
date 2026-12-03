@@ -376,13 +376,13 @@ def line_cylinder_intersections(
     # z-values range from negative half cylinder height to positive half the cylinder height, therefore we add half the cylinder height
     # to all z-values.
     z = z + heights.view(-1, 1, 1) / 2
-    # Initially angles are defined 0° towards positive east axis, we want to define 0° as where the normal vector points towards.
-    # For full cylinders, wrap into [0, 2*pi).
+    # Initially angles are defined 0° towards positive east axis. We shift them so that the opening is [0, opening_angle],
+    # centered on the direction the normal vector points towards, and wrap them into [0, 2*pi).
     angles = torch.remainder(
         torch.atan2(y, x) - torch.atan2(
             cylinder_normals[:, indices.cylinder_local_y].view(-1, 1, 1),
             cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
-        ) - opening_angles.view(-1, 1, 1) / 2,
+        ) + opening_angles.view(-1, 1, 1) / 2,
         2 * torch.pi
     )
     is_full_cylinder = opening_angles.view(-1, 1, 1) >= (2 * torch.pi - 1e-5)
