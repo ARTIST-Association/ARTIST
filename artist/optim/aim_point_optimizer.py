@@ -2,6 +2,8 @@ import logging
 import pathlib
 from typing import Any
 
+from matplotlib import pyplot as plt
+from matplotlib.ticker import FuncFormatter
 import torch
 from torch.optim.lr_scheduler import LRScheduler
 
@@ -70,7 +72,7 @@ class AimPointOptimizer:
         target_area_index: int,
         ground_truth: torch.Tensor,
         dni: float,
-        data_dir: str = "None",
+        initial_aim_points: torch.Tensor | None = None,
         bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
         epsilon: float = 1e-12,
         device: torch.device | None = None,
@@ -125,13 +127,10 @@ class AimPointOptimizer:
         self.dni = dni
         self.bitmap_resolution = bitmap_resolution.to(device)
         self.epsilon = epsilon
-        self.data_dir = data_dir
-
-        # self.dims = self._get_target_plane_dimensions(
-        #     device=device
-        # ).cpu()
-
-        # self.pixel_area = (self.dims[0] / self.bitmap_resolution[1]) * (self.dims[1] / self.bitmap_resolution[0])
+        self.initial_aim_points = initial_aim_points
+        self.target_plane_dimensions = self._get_target_plane_dimensions(device=device)
+        self.pixel_area = torch.prod(self.target_plane_dimensions) / torch.prod(self.bitmap_resolution)
+        self.max_flux_per_pixel = self.pixel_area * float(self.constraint_dict[constants.max_flux_density])
         self.scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
 
     def _initialize_group_parameters(
@@ -220,18 +219,7 @@ class AimPointOptimizer:
                 device=device,
             )
 
-            n = group.number_of_heliostats
-            initial_aim_points_path = (
-                pathlib.Path(self.data_dir) / f"initial_aim_points_{n}.pt"
-            )
-            initial_aim_points = None
-            if initial_aim_points_path.exists():
-                initial_aim_points = torch.load(
-                    initial_aim_points_path,
-                    weights_only=False,
-                    map_location=device,
-                )
-            if initial_aim_points is None or initial_aim_points.shape[0] != n:
+            if self.initial_aim_points is None or self.initial_aim_points.shape[0] != group.number_of_heliostats:
                 initial_aim_points = (
                     self.scenario.solar_tower.get_centers_of_target_areas(
                         target_area_indices=target_area_indices,
@@ -239,6 +227,8 @@ class AimPointOptimizer:
                         device=device,
                     )
                 )
+            else:
+                initial_aim_points = self.initial_aim_points
 
             group.align_surfaces_with_incident_ray_directions(
                 aim_points=initial_aim_points,
@@ -268,7 +258,7 @@ class AimPointOptimizer:
             scales_all_groups.append(
                 torch.minimum(
                     torch.minimum(lower_margin, upper_margin),
-                    torch.tensor(500.0, device=device),
+                    torch.tensor(400.0, device=device),
                 ).clamp(min=1.0)
             )
 
@@ -333,50 +323,50 @@ class AimPointOptimizer:
 
         return optimizer, scheduler, early_stopper
 
-    # def _get_target_plane_dimensions(self, device: torch.device) -> torch.Tensor:
-    #     """
-    #     Determine the target plane dimensions for the optimization target.
+    def _get_target_plane_dimensions(self, device: torch.device) -> torch.Tensor:
+        """
+        Determine the target plane dimensions for the optimization target.
 
-    #     Handles both planar and cylindrical target areas.
+        Handles both planar and cylindrical target areas.
 
-    #     Parameters
-    #     ----------
-    #     device : torch.device
-    #         The device on which to perform computations or load tensors and models.
+        Parameters
+        ----------
+        device : torch.device
+            The device on which to perform computations or load tensors and models.
 
-    #     Returns
-    #     -------
-    #     torch.Tensor
-    #         The width and height of the target plane.
-    #         Shape is ``[2]``.
-    #     """
-    #     target_plane_dimensions = torch.empty(2, device=device)
-    #     target_areas, index = self.scenario.solar_tower.index_to_target_area[
-    #         self.target_area_index
-    #     ]
-    #     if (
-    #         self.target_area_index
-    #         < self.scenario.solar_tower.number_of_target_areas_per_type[
-    #             indices.planar_target_areas
-    #         ]
-    #     ):
-    #         target_plane_dimensions = target_areas.dimensions[self.target_area_index]  # type: ignore[attr-defined]
-    #     else:
-    #         cylinder_indices = (
-    #             self.target_area_index
-    #             - self.scenario.solar_tower.number_of_target_areas_per_type[
-    #                 indices.planar_target_areas
-    #             ]
-    #         )
-    #         target_plane_dimensions[indices.target_area_width] = (  # type: ignore[attr-defined]
-    #             target_areas.radii[cylinder_indices]  # type: ignore[attr-defined]
-    #             * target_areas.opening_angles[cylinder_indices]  # type: ignore[attr-defined]
-    #         )
-    #         target_plane_dimensions[indices.target_area_height] = target_areas.heights[  # type: ignore[attr-defined]
-    #             cylinder_indices
-    #         ]
+        Returns
+        -------
+        torch.Tensor
+            The width and height of the target plane.
+            Shape is ``[2]``.
+        """
+        target_plane_dimensions = torch.empty(2, device=device)
+        target_areas, _ = self.scenario.solar_tower.index_to_target_area[
+            self.target_area_index
+        ]
+        if (
+            self.target_area_index
+            < self.scenario.solar_tower.number_of_target_areas_per_type[
+                indices.planar_target_areas
+            ]
+        ):
+            target_plane_dimensions = target_areas.dimensions[self.target_area_index]  # type: ignore[attr-defined]
+        else:
+            cylinder_indices = (
+                self.target_area_index
+                - self.scenario.solar_tower.number_of_target_areas_per_type[
+                    indices.planar_target_areas
+                ]
+            )
+            target_plane_dimensions[indices.target_area_width] = (  # type: ignore[attr-defined]
+                target_areas.radii[cylinder_indices]  # type: ignore[attr-defined]
+                * target_areas.opening_angles[cylinder_indices]  # type: ignore[attr-defined]
+            )
+            target_plane_dimensions[indices.target_area_height] = target_areas.heights[  # type: ignore[attr-defined]
+                cylinder_indices
+            ]
 
-    #     return target_plane_dimensions
+        return target_plane_dimensions
 
     def _align_all_groups(
         self,
@@ -505,30 +495,6 @@ class AimPointOptimizer:
                 ),
                 device=device,
             )
-
-            # # Perform heliostat-based ray tracing.
-            # flux_distributions, intercept_factor = ray_tracer.trace_rays(
-            #     incident_ray_directions=incident_ray_directions_all_groups[
-            #         heliostat_group_index
-            #     ],
-            #     active_heliostats_mask=active_heliostats_masks_all_groups[
-            #         heliostat_group_index
-            #     ],
-            #     target_area_indices=target_area_indices_all_groups[
-            #         heliostat_group_index
-            #     ],
-            #     device=device
-            # )
-            # sample_indices_for_local_rank = ray_tracer.get_sampler_indices()
-            # flux_distribution_on_target = ray_tracer.get_bitmaps_per_target(
-            #     bitmaps_per_heliostat=flux_distributions[sample_indices_for_local_rank],
-            #     target_area_indices=target_area_indices_all_groups[
-            #         heliostat_group_index
-            #     ][sample_indices_for_local_rank],
-            #     device=device,
-            # )[self.target_area_index]
-            # total_flux = total_flux + flux_distribution_on_target
-
             shading_cache = self._shading_caches.setdefault(
                 (tuple(self.incident_ray_direction.tolist()), heliostat_group_index), {}
             )
@@ -600,6 +566,93 @@ class AimPointOptimizer:
                 )
 
             log.info(f"Rank: {rank}, synchronized after aim point optimization.")
+
+
+    def _compute_power_penalty(
+        self,
+        total_flux: torch.Tensor,
+        flux_integral_reference: torch.Tensor,
+        weight_power: float,
+        energy_tolerance: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Compute the penalty on the loss of intercepted power.
+ 
+        The intercepted power is not a hard limit but competes with the flux shape. It is therefore
+        penalized with a fixed weight instead of an Augmented-Lagrangian multiplier, so that the
+        trade-off between flux shape and intercepted power is explicit and controlled by
+        ``weight_power``. A relative decrease up to ``energy_tolerance`` is not penalized.
+ 
+        Parameters
+        ----------
+        total_flux : torch.Tensor
+            The superimposed flux of all heliostats on the target (power per pixel).
+            Shape is ``[bitmap_resolution_u, bitmap_resolution_e]``.
+        flux_integral_reference : torch.Tensor
+            The flux integral (intercepted power) captured in the first epoch.
+        weight_power : float
+            The weight of the power penalty.
+        energy_tolerance : float
+            The relative decrease of the intercepted power that is allowed without penalty.
+ 
+        Returns
+        -------
+        torch.Tensor
+            The power penalty.
+        torch.Tensor
+            The relative decrease of the intercepted power compared to the reference.
+        """
+        relative_decrease = (flux_integral_reference - total_flux.sum()) / (
+            flux_integral_reference + self.epsilon
+        )
+        power_penalty = (
+            weight_power
+            * torch.clamp(relative_decrease - energy_tolerance, min=0.0) ** 2
+        )
+        return power_penalty
+ 
+    def _compute_local_flux_constraint(
+        self,
+        total_flux: torch.Tensor,
+        lambda_local_flux: torch.Tensor | float,
+        rho_local_flux: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Compute the Augmented-Lagrangian constraint on the maximum allowable flux density.
+ 
+        The violation is the mean relative excess over all pixels that exceed the maximum
+        allowable flux per pixel. The violation is zero if the flux limit is satisfied everywhere.
+ 
+        Parameters
+        ----------
+        total_flux : torch.Tensor
+            The superimposed flux of all heliostats on the target (power per pixel).
+            Shape is ``[bitmap_resolution_u, bitmap_resolution_e]``.
+        lambda_local_flux : torch.Tensor | float
+            The current Augmented-Lagrangian multiplier.
+        rho_local_flux : float
+            The penalty parameter of the constraint.
+ 
+        Returns
+        -------
+        torch.Tensor
+            The Augmented-Lagrangian penalty term.
+        torch.Tensor
+            The constraint violation, used for the multiplier update.
+        """
+        relative_excess = torch.clamp(
+            (total_flux - self.max_flux_per_pixel)
+            / (self.max_flux_per_pixel + self.epsilon),
+            min=0.0,
+        )
+        number_of_violating_pixels = (relative_excess > 0).sum().detach().clamp(min=1)
+        local_flux_violation = relative_excess.sum() / number_of_violating_pixels
+        local_flux_constraint = (
+            lambda_local_flux * local_flux_violation
+            + 0.5 * rho_local_flux * local_flux_violation**2
+        )
+        return local_flux_constraint, local_flux_violation
+
 
     @track_runtime(runtime_log)
     def optimize(
@@ -691,6 +744,17 @@ class AimPointOptimizer:
         ] = {}
 
         flux_reference = None
+
+        # Soft penalty on the loss of intercepted power (explicit trade-off with the flux shape).
+        weight_power = self.constraint_dict[constants.intercepted_loss_weight]
+        energy_tolerance = self.constraint_dict[constants.energy_tolerance]
+
+        # Augmented-Lagrangian constraint for the maximum allowable flux density.
+        lambda_local_flux: torch.Tensor | float = 0.0
+        rho_local_flux = self.constraint_dict[constants.rho_local_flux]
+
+        loss_history = []
+
         # Start the optimization.
         loss = torch.tensor(torch.inf)
         epoch = 0
@@ -723,23 +787,29 @@ class AimPointOptimizer:
                 device=device,
             )
 
+            # Penalty on the loss of intercepted power relative to the first epoch.
             if flux_reference is None:
                 flux_reference = total_flux.sum().detach()
-            predicted_integrals = total_flux.sum()
-            relative_decrease = (flux_reference - predicted_integrals) / (
-                flux_reference + self.epsilon
+            power_penalty = self._compute_power_penalty(
+                total_flux=total_flux,
+                flux_integral_reference=flux_reference,
+                weight_power=weight_power,
+                energy_tolerance=energy_tolerance,
             )
-            relative_decrease = torch.clamp(
-                relative_decrease,
-                min=0.0,
-                max=0.4,
+ 
+            # Augmented-Lagrangian constraint: no pixel may exceed the maximum allowable flux density.
+            local_flux_constraint, local_flux_violation = (
+                self._compute_local_flux_constraint(
+                    total_flux=total_flux,
+                    lambda_local_flux=lambda_local_flux,
+                    rho_local_flux=rho_local_flux,
+                )
             )
-            integral_losses = 2.0 * (relative_decrease / 0.4) ** 2
 
             # Flux loss: Compare predicted total flux vs. ground truth.
             flux_loss = loss_definition(
-                prediction=total_flux.unsqueeze(indices.heliostat_dimension),
-                ground_truth=self.ground_truth.unsqueeze(indices.heliostat_dimension),
+                prediction=total_flux[None, ...],
+                ground_truth=self.ground_truth[None, ...],
                 reduction_dimensions=(
                     indices.batched_bitmap_e,
                     indices.batched_bitmap_u,
@@ -747,10 +817,19 @@ class AimPointOptimizer:
                 device=device,
             )
 
-            loss = flux_loss + integral_losses
+            loss = flux_loss + power_penalty + local_flux_constraint
+
+            # if epoch % 5 == 0:
+            #     loss_history.append([flux_loss, power_penalty, local_flux_constraint, total_flux.sum(), intercept_factor, self.scenario.heliostat_field.heliostat_groups[0].kinematics.active_motor_positions.detach()])
 
             loss.backward()
             self._synchronize_distributed_gradients(optimizer=optimizer)
+
+            # Update Augmented-Lagrangian multiplier: grows only while the flux limit is violated.
+            with torch.no_grad():
+                lambda_local_flux = (
+                    lambda_local_flux + rho_local_flux * local_flux_violation.detach()
+                )
 
             optimizer.step()
             if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
@@ -761,24 +840,17 @@ class AimPointOptimizer:
             if epoch % log_step == 0 and rank == 0:
                 log.info(
                     f"Epoch: {epoch}, Loss: {loss.item():.5e}, LR: {optimizer.param_groups[indices.optimizer_param_group_0]['lr']}"
-                    # f"flux loss={flux_loss.item():.3f} | integral loss={integral_losses.item():.3f} | "
-                    # f"intensity={(total_flux.sum().item()):.4f}"
                 )
 
-            # if epoch % 1 == 0:
-            #     def pixel_to_meter(center, width, height):
-            #         x = (center[..., 0]) / width * self.dims[0] - self.dims[0] / 2
-            #         y = (height - center[..., 1]) / height * self.dims[1] - self.dims[1] / 2
-            #         return torch.stack((x, y), dim=-1)
-
+            # if epoch % 3 == 0:
             #     flux = total_flux / self.pixel_area
 
             #     fig, ax = plt.subplots()
             #     im = ax.imshow(
             #         flux.cpu().detach(),
             #         extent=[
-            #             -self.dims[0] / 2, self.dims[0] / 2,
-            #             -self.dims[1] / 2, self.dims[1] / 2
+            #             -self.target_plane_dimensions[0].cpu().detach() / 2, self.target_plane_dimensions[0].cpu().detach() / 2,
+            #             -self.target_plane_dimensions[1].cpu().detach() / 2, self.target_plane_dimensions[1].cpu().detach() / 2
             #         ],
             #     )
 
@@ -787,8 +859,8 @@ class AimPointOptimizer:
             #     )
             #     ax.set_ylabel("Target height relative to center (m)", labelpad=2.5)
             #     ax.set_xlabel("Target width relative to center (m)", labelpad=4)
-            #     ax.set_xlim(-self.dims[0] / 2, self.dims[0] / 2)
-            #     ax.set_ylim(-self.dims[1] / 2, self.dims[1] / 2)
+            #     ax.set_xlim(-self.target_plane_dimensions[0].cpu().detach() / 2, self.target_plane_dimensions[0].cpu().detach() / 2)
+            #     ax.set_ylim(-self.target_plane_dimensions[1].cpu().detach() / 2, self.target_plane_dimensions[1].cpu().detach() / 2)
 
             #     cbar = fig.colorbar(im, ax=ax)
             #     cbar.set_label(
@@ -815,5 +887,8 @@ class AimPointOptimizer:
 
         # Broadcast final motor positions for each heliostat group from source rank to others.
         self._broadcast_motor_positions()
-
-        return loss.detach().cpu(), intercept_factor
+        
+        if self.ddp_setup["is_distributed"]:
+            torch.distributed.barrier()
+        
+        return loss.detach().cpu(), intercept_factor, loss_history
