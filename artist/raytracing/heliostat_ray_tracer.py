@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -11,11 +11,12 @@ from artist.geometry import transforms
 from artist.raytracing import blocking, geometry
 from artist.raytracing.sampling import DistortionsDataset, RestrictedDistributedSampler
 from artist.scene.rays import Rays
-from artist.util import indices
+from artist.util import constants, indices
 from artist.util.env import get_device
 
 if TYPE_CHECKING:
     from artist.scenario.scenario import Scenario
+    from artist.scene.sun import Sun
 
 log = logging.getLogger(__name__)
 """A logger for the heliostat ray tracer."""
@@ -679,9 +680,21 @@ class HeliostatRayTracer:
         device = get_device(device=device)
 
         if self.heliostat_group.mirror_roughness > 0:
-            sigma_extra = self.heliostat_group.mirror_roughness * 1e-3
-            distortion_u = distortion_u + sigma_extra * torch.randn_like(distortion_u)
-            distortion_e = distortion_e + sigma_extra * torch.randn_like(distortion_e)
+            # The mirror roughness adds independent zero-mean Gaussian scattering (standard deviation in mrad per
+            # direction) to the sun distortions. The sun distortions are zero-mean Gaussian as well, so the sum is
+            # again Gaussian and is obtained by scaling the precomputed sun distortions.
+            # This needs to be adapted if a sun shape besides a Gaussian distribution is added to ARTIST.
+            sun_variance = float(
+                cast("Sun", self.light_source).distribution_parameters[
+                    constants.light_source_covariance
+                ]
+            )
+            if sun_variance <= 0:
+                raise ValueError("A mirror roughness requires a sun distribution with a positive covariance.")
+            roughness_variance = (self.heliostat_group.mirror_roughness * 1e-3) ** 2
+            distortion_scale = ((sun_variance + roughness_variance) / sun_variance) ** 0.5
+            distortion_u = distortion_u * distortion_scale
+            distortion_e = distortion_e * distortion_scale
 
         ray_directions = original_ray_direction[:, None, :, :3]
         up = torch.tensor([0.0, 0.0, 1.0], device=device).expand_as(ray_directions)
