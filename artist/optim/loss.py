@@ -538,18 +538,23 @@ class NormalizedL1(Loss):
         **kwargs: Any,
     ) -> torch.Tensor:
         r"""
-        Compute the angular distance between prediction and ground truth.
+        Compute the L1 error between the normalized prediction and ground truth distributions.
 
         Parameters
         ----------
         prediction : torch.Tensor
-            The predicted values.
-            Shape is ``[number_of_samples, 4]``.
+            The predicted flux distributions.
+            Shape is ``[number_of_samples, bitmap_resolution_e, bitmap_resolution_u]``.
         ground_truth : torch.Tensor
-            The ground truth.
-            Shape is ``[number_of_samples, 4]``.
+            The ground truth flux distributions.
+            Shape is ``[number_of_samples, bitmap_resolution_e, bitmap_resolution_u]``.
         \*\*kwargs : Any
             Keyword arguments.
+
+        Raises
+        ------
+        ValueError
+            If expected keyword arguments are not passed.
 
         Returns
         -------
@@ -561,7 +566,7 @@ class NormalizedL1(Loss):
         for key in expected_kwargs:
             if key not in kwargs:
                 raise ValueError(
-                    f"The KL-divergence loss expects '{key}' as keyword argument. "
+                    f"The normalized L1 loss expects '{key}' as keyword argument. "
                     f"Please add this argument."
                 )
 
