@@ -37,8 +37,8 @@ def _make_optimizer(ddp_setup, device, batch_size, checkpointing):
             constants.cooldown: 5
         },
         constants.constraints: {
-            "lambda_intensity_reward": 0.1,
-            constants.rho_flux_integral: 1000.0,
+            constants.intercepted_loss_weight: 1.0,
+            constants.energy_tolerance: 0.01,
             constants.rho_local_flux: 10.0,
             constants.max_flux_density: 1000000
         },
@@ -56,7 +56,6 @@ def _make_optimizer(ddp_setup, device, batch_size, checkpointing):
         target_area_index=3, 
         ground_truth=ground_truth,
         dni=800,
-        data_dir=pathlib.Path("None"),
         bitmap_resolution=torch.tensor([256, 256], device=device), 
         device=device,
     )
@@ -79,6 +78,23 @@ def _flux_and_grads(opt, device):
 
 @pytest.mark.parametrize("batch_size", [1, 2])
 def test_checkpointing_matches_no_checkpointing(ddp_setup_for_testing, device, batch_size):
+    """
+    Test that gradient checkpointing and the batch size do not change the flux or the gradients.
+
+    Parameters
+    ----------
+    ddp_setup_for_testing : DdpSetup
+        Information about the distributed environment.
+    device : torch.device
+        The device on which to initialize tensors.
+    batch_size : int
+        The ray tracing batch size used with checkpointing.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
     ddp_setup_for_testing["device"] = device
     ddp_setup_for_testing["groups_to_ranks_mapping"] = {0: [0, 1]}
 

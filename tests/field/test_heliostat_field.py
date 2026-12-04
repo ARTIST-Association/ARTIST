@@ -10,7 +10,7 @@ from artist.field import HeliostatField
 from artist.io import h5_columnar_heliostats
 from artist.scenario import Scenario
 from artist.util import constants
-from artist.util.config import SurfaceConfig
+from artist.util.config import MirrorConfig, SurfaceConfig
 from tests.field.heliostat_field_state import assert_states_equal, heliostat_group_state
 
 
@@ -180,3 +180,56 @@ def test_surface_evaluation_chunk_size_must_be_positive(
             surface_evaluation_chunk_size=surface_evaluation_chunk_size,
         )
     assert "The surface evaluation chunk size must be positive" in str(exc_info.value)
+
+@pytest.mark.parametrize(
+    "mirror_config, expected",
+    [
+        (
+            None,
+            (constants.default_mirror_roughness, constants.default_mirror_reflectivity),
+        ),
+        (MirrorConfig(mirror_roughness=0.3, mirror_reflectivity=0.7), (0.3, 0.7)),
+    ],
+)
+def test_mirror_config_is_passed_to_heliostat_groups(
+    mirror_config: MirrorConfig | None,
+    expected: tuple[float, float],
+) -> None:
+    """
+    Test that the optical mirror properties are passed to all heliostat groups, falling back to the defaults.
+
+    Parameters
+    ----------
+    mirror_config : MirrorConfig | None
+        The optical mirror properties, or None for the defaults.
+    expected : tuple[float, float]
+        The expected mirror roughness and reflectivity of the heliostat groups.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    from artist.io import h5_scenario_parser
+
+    scenario_path = (
+        pathlib.Path(ARTIST_ROOT)
+        / "tests/data/scenarios/test_scenario_paint_four_heliostats.h5"
+    )
+    device = torch.device("cpu")
+    with h5py.File(scenario_path, "r") as scenario_file:
+        heliostat_field = HeliostatField.from_hdf5(
+            config_file=scenario_file,
+            prototype_surface=h5_scenario_parser.surface_config(
+                prototype=True, scenario_file=scenario_file, device=device
+            ),
+            prototype_kinematics=mock.MagicMock(),
+            prototype_actuators=mock.MagicMock(),
+            number_of_surface_points_per_facet=torch.tensor([5, 5]),
+            device=device,
+            mirror_config=mirror_config,
+        )
+
+    for heliostat_group in heliostat_field.heliostat_groups:
+        assert heliostat_group.mirror_roughness == expected[0]
+        assert heliostat_group.mirror_reflectivity == expected[1]

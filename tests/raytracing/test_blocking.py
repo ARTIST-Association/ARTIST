@@ -440,3 +440,65 @@ def test_ray_extinction(device: torch.device) -> None:
         atol=5e-1,
         rtol=5e-1,
     )
+
+def test_soft_ray_occlusion_mask_primitive_batches(device: torch.device) -> None:
+    """
+    Test that processing the primitives in several batches gives the same occlusion as a single batch.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    # Three unit squares in planes z = 1, 2, 3 above the origin, the first one shifted out of the ray path.
+    corners = torch.tensor(
+        [
+            [
+                [x, -0.5, z, 1.0],
+                [x + 1.0, -0.5, z, 1.0],
+                [x + 1.0, 0.5, z, 1.0],
+                [x, 0.5, z, 1.0],
+            ]
+            for x, z in ((5.0, 1.0), (-0.5, 2.0), (-0.5, 3.0))
+        ],
+        device=device,
+    )
+    spans = torch.tensor(
+        [[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]] * 3, device=device
+    )
+    normals = torch.tensor([[0.0, 0.0, -1.0, 0.0]] * 3, device=device)
+    # One heliostat, two rays, two surface points: rays going up are blocked, rays going down are not.
+    ray_origins = torch.tensor(
+        [[[0.0, 0.0, 0.0, 1.0], [0.1, 0.1, 0.0, 1.0]]], device=device
+    )
+    ray_directions = torch.tensor(
+        [
+            [
+                [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                [[0.0, 0.0, -1.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
+            ]
+        ],
+        device=device,
+    )
+
+    masks = [
+        blocking.soft_ray_occlusion_mask(
+            ray_origins=ray_origins,
+            ray_directions=ray_directions,
+            primitives_corners=corners,
+            primitives_spans=spans,
+            primitives_normals=normals,
+            primitive_batch_size=primitive_batch_size,
+        )
+        for primitive_batch_size in (32, 1, 2)
+    ]
+
+    torch.testing.assert_close(masks[1], masks[0])
+    torch.testing.assert_close(masks[2], masks[0])
+    assert torch.all(masks[0][0, 0] > 0.99)
+    assert torch.all(masks[0][0, 1] < 0.01)

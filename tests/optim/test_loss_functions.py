@@ -15,6 +15,7 @@ from artist.optim.loss import (
     FocalSpotLoss,
     KLDivergenceLoss,
     Loss,
+    NormalizedL1,
     PixelLoss,
     VectorLoss,
 )
@@ -568,3 +569,58 @@ def test_angle_loss(
     )
 
     torch.testing.assert_close(result, expected.to(device), atol=1e-3, rtol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        (False),
+        (True)
+    ],
+)
+def test_normalized_l1_loss(
+    device: torch.device,
+    kwargs: bool,
+) -> None:
+    """
+    Test the normalized L1 loss.
+
+    Parameters
+    ----------
+    kwargs : bool
+        Specifies if keyword arguments are passed.
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    ground_truth = torch.zeros((3, 4, 4), device=device)
+    ground_truth[:, 0, 0] = 2.0
+    prediction = torch.zeros((3, 4, 4), device=device)
+    # Same distribution with a different total power, disjoint distribution, half overlapping distribution.
+    prediction[0, 0, 0] = 10.0
+    prediction[1, 3, 3] = 1.0
+    prediction[2, 0, 0] = 1.0
+    prediction[2, 1, 1] = 1.0
+
+    normalizedL1 = NormalizedL1()
+
+    if not kwargs:
+        with pytest.raises(ValueError) as exc_info:
+            loss = normalizedL1(
+                prediction=prediction.to(device),
+                ground_truth=ground_truth.to(device),
+            )
+        assert (
+            "The normalized L1 loss expects 'reduction_dimensions'" in str(exc_info.value)
+        )
+    else:
+        loss = normalizedL1(
+            prediction=prediction.to(device),
+            ground_truth=ground_truth.to(device),
+            reduction_dimensions=(1, 2),
+        )
+        torch.testing.assert_close(loss, torch.tensor([0.0, 2.0, 1.0], device=device))

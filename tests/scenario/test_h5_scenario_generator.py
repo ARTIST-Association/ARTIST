@@ -13,6 +13,7 @@ from artist.util import constants
 from artist.util.config import (
     HeliostatListConfig,
     LightSourceListConfig,
+    MirrorConfig,
     PowerPlantConfig,
     PrototypeConfig,
     TargetAreaCylindricalListConfig,
@@ -33,6 +34,7 @@ def scenario_generator(mocker: MockerFixture) -> H5ScenarioGenerator:
     mock_light_source_list_config = mocker.MagicMock(spec=LightSourceListConfig)
     mock_prototype_config = mocker.MagicMock(spec=PrototypeConfig)
     mock_heliostat_list_config = mocker.MagicMock(spec=HeliostatListConfig)
+    mock_heliostat_list_config.mirror_config = MirrorConfig()
 
     mock_power_plant_config.create_power_plant_dict.return_value = {"param1": 123}
     mock_target_area_list_planar_config.create_target_area_list_dict.return_value = {
@@ -121,6 +123,8 @@ def test_generate_scenario(
 
         heliostats = f[constants.heliostat_key]
         assert h5_columnar_heliostats.is_columnar(heliostats)
+        assert heliostats.attrs[constants.mirror_roughness] == (constants.default_mirror_roughness)
+        assert heliostats.attrs[constants.mirror_reflectivity] == (constants.default_mirror_reflectivity)
         assert heliostats[constants.names].asstr()[()].tolist() == ["heliostat_1"]
         assert heliostats[constants.heliostat_position][()].tolist() == [
             [0.0, 1.0, 0.0, 1.0]
