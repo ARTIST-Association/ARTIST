@@ -17,6 +17,7 @@ from artist.util.config import (
     KinematicsPrototypeConfig,
     LightSourceConfig,
     LightSourceListConfig,
+    MirrorConfig,
     PowerPlantConfig,
     PrototypeConfig,
     SurfaceConfig,
@@ -384,3 +385,58 @@ def test_heliostat_list(heliostat: HeliostatConfig) -> None:
     dictionary = list_config.create_heliostat_list_dict()
 
     assert "heliostat_1" in dictionary
+
+
+def test_mirror_config() -> None:
+    """Test that ``MirrorConfig`` uses the defaults and produces a dict with the optical mirror properties."""
+    default_config = MirrorConfig()
+    assert default_config.mirror_roughness == constants.default_mirror_roughness
+    assert default_config.mirror_reflectivity == constants.default_mirror_reflectivity
+
+    dictionary = MirrorConfig(
+        mirror_roughness=0.5, mirror_reflectivity=0.9
+    ).create_mirror_dict()
+
+    assert dictionary == {
+        constants.mirror_roughness: 0.5,
+        constants.mirror_reflectivity: 0.9,
+    }
+
+
+@pytest.mark.parametrize(
+    "mirror_roughness, mirror_reflectivity, error",
+    [
+        (-0.1, 0.9, "The mirror roughness must not be negative"),
+        (1.0, -0.1, "The mirror reflectivity must be between 0 and 1"),
+        (1.0, 1.1, "The mirror reflectivity must be between 0 and 1"),
+    ],
+)
+def test_mirror_config_invalid_properties(
+    mirror_roughness: float,
+    mirror_reflectivity: float,
+    error: str,
+) -> None:
+    """Test that invalid optical mirror properties are rejected."""
+    with pytest.raises(ValueError) as exc_info:
+        MirrorConfig(
+            mirror_roughness=mirror_roughness,
+            mirror_reflectivity=mirror_reflectivity,
+        )
+    assert error in str(exc_info.value)
+
+
+def test_heliostat_list_mirror_config(heliostat: HeliostatConfig) -> None:
+    """Test that the heliostat list holds the optical mirror properties, using the defaults if none are given."""
+    default_list = HeliostatListConfig(heliostat_list=[heliostat])
+    assert default_list.mirror_config.mirror_roughness == (
+        constants.default_mirror_roughness
+    )
+    assert default_list.mirror_config.mirror_reflectivity == (
+        constants.default_mirror_reflectivity
+    )
+
+    mirror_config = MirrorConfig(mirror_roughness=0.2, mirror_reflectivity=0.5)
+    heliostat_list = HeliostatListConfig(
+        heliostat_list=[heliostat], mirror_config=mirror_config
+    )
+    assert heliostat_list.mirror_config is mirror_config

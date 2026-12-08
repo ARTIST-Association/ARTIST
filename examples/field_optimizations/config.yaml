@@ -70,9 +70,9 @@ aim_point_optimization_configuration:
   threshold: 0.001
   cooldown: 5
   gamma: 0.92
-  rho_flux_integral: 1.0
-  rho_local_flux: 1.0
-  rho_intercept: 1.0
+  energy_tolerance: 0.1
+  intercepted_loss_weight: 8
+  rho_local_flux: 0.5
   max_flux_density: 1000000 # W/m^2
 basic_config:
   batch_size: 96

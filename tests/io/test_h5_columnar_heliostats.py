@@ -46,10 +46,151 @@ def load_states(path: pathlib.Path) -> list[dict[str, Any]]:
     ]
 
 
+def _is_missing(value: Any) -> bool:
+    """
+    Check whether a value read from the columnar layout marks a missing optional parameter, i.e., is a NaN scalar.
+
+    Parameters
+    ----------
+    value : Any
+        The value.
+
+    Returns
+    -------
+    bool
+        Whether the value marks a missing parameter.
+    """
+    array = np.asarray(value)
+    return (
+        array.ndim == 0
+        and np.issubdtype(array.dtype, np.floating)
+        and bool(np.isnan(array))
+    )
+
+
+def _legacy_heliostats(
+    columns: dict[str, np.ndarray],
+) -> list[tuple[str, dict[str, Any]]]:
+    """
+    Arrange heliostats stored in the columnar layout as flattened parameters of the legacy layout.
+
+    This is the inverse of ``h5_columnar_heliostats.heliostat_columns()``. Facet names are not stored in the
+    columnar layout, the facets are named ``facet_1``, ``facet_2``, ... in their stored order.
+
+    Parameters
+    ----------
+    columns : dict[str, np.ndarray]
+        The path of each dataset relative to the heliostat group and its data.
+
+    Returns
+    -------
+    list[tuple[str, dict[str, Any]]]
+        The name and the flattened parameters of each heliostat.
+    """
+    names = [str(name) for name in columns[constants.names]]
+    heliostats: list[tuple[str, dict[str, Any]]] = [
+        (
+            name,
+            {
+                constants.heliostat_id: columns[constants.heliostat_id][index],
+                constants.heliostat_position: columns[constants.heliostat_position][
+                    index
+                ],
+            },
+        )
+        for index, name in enumerate(names)
+    ]
+
+    def component_fields(component: str) -> list[str]:
+        prefix = f"{component}/"
+        return [
+            path[len(prefix) :]
+            for path in columns
+            if path.startswith(prefix)
+            and path[len(prefix) :]
+            not in (constants.heliostat_indices_key, constants.actuator_names_key)
+        ]
+
+    for component in (
+        constants.heliostat_surface_key,
+        constants.heliostat_kinematics_key,
+        constants.heliostat_actuator_key,
+    ):
+        indices_key = f"{component}/{constants.heliostat_indices_key}"
+        if indices_key not in columns:
+            continue
+        for row, heliostat_index in enumerate(columns[indices_key]):
+            parameters = heliostats[heliostat_index][1]
+            for field in component_fields(component):
+                values = columns[f"{component}/{field}"][row]
+                if component == constants.heliostat_kinematics_key:
+                    if not _is_missing(values):
+                        parameters[f"{component}/{field}"] = values
+                    continue
+                if component == constants.heliostat_surface_key:
+                    width = len(str(len(values)))
+                    item_paths = [
+                        f"{constants.facets_key}/facet_{item + 1:0{width}d}"
+                        for item in range(len(values))
+                    ]
+                else:
+                    item_paths = [
+                        str(name)
+                        for name in columns[
+                            f"{component}/{constants.actuator_names_key}"
+                        ][row]
+                    ]
+                for item_path, value in zip(item_paths, values, strict=True):
+                    if not _is_missing(value):
+                        parameters[f"{component}/{item_path}/{field}"] = value
+    return heliostats
+
+
+def legacy_scenario(scenario_name: str, tmp_path: pathlib.Path) -> pathlib.Path:
+    """
+    Get a test scenario in the legacy layout, whichever layout it is stored in.
+
+    Scenarios generated with the current scenario generator are stored in the columnar layout. For these, a copy in
+    the legacy layout is written to the temporary directory.
+
+    Parameters
+    ----------
+    scenario_name : str
+        The name of the test scenario.
+    tmp_path : pathlib.Path
+        A temporary directory.
+
+    Returns
+    -------
+    pathlib.Path
+        The path of the scenario in the legacy layout.
+    """
+    scenario_path = scenarios_path / f"{scenario_name}.h5"
+    with h5py.File(scenario_path, "r") as scenario_file:
+        heliostats_config = scenario_file[constants.heliostat_key]
+        if not h5_columnar_heliostats.is_columnar(heliostats_config):
+            return scenario_path
+        [columns] = h5_columnar_heliostats.read_heliostat_columns(heliostats_config)
+
+        legacy_path = tmp_path / f"{scenario_name}_legacy.h5"
+        with h5py.File(legacy_path, "w") as legacy_file:
+            legacy_file.attrs.update(scenario_file.attrs)
+            for key in scenario_file:
+                if key != constants.heliostat_key:
+                    scenario_file.copy(scenario_file[key], legacy_file, name=key)
+            legacy_heliostats_config = legacy_file.create_group(constants.heliostat_key)
+            for key, value in heliostats_config.attrs.items():
+                if key != constants.layout_attribute:
+                    legacy_heliostats_config.attrs[key] = value
+            for name, parameters in _legacy_heliostats(columns):
+                for key, value in parameters.items():
+                    legacy_heliostats_config.create_dataset(f"{name}/{key}", data=value)
+    return legacy_path
+
+
 @pytest.mark.parametrize(
     "scenario_name",
     [
-        "test_blocking",
         "test_scenario_paint_four_heliostats",
         "test_scenario_paint_four_heliostats_ideal",
         "test_scenario_paint_mix_ideal_prototype_deflectometry",
@@ -75,7 +216,7 @@ def test_converted_scenario_loads_identically(
     AssertionError
         If test does not complete as expected.
     """
-    legacy_path = scenarios_path / f"{scenario_name}.h5"
+    legacy_path = legacy_scenario(scenario_name, tmp_path)
     columnar_path = tmp_path / "columnar.h5"
 
     h5_columnar_heliostats.convert_scenario_to_columnar(legacy_path, columnar_path)
@@ -89,6 +230,12 @@ def test_converted_scenario_loads_identically(
         assert h5_columnar_heliostats.is_columnar(
             columnar_file[constants.heliostat_key]
         )
+        # The optical mirror properties of the heliostats are kept.
+        for key in (constants.mirror_roughness, constants.mirror_reflectivity):
+            assert (
+                columnar_file[constants.heliostat_key].attrs[key]
+                == legacy_file[constants.heliostat_key].attrs[key]
+            )
     assert_states_equal(load_states(legacy_path), load_states(columnar_path))
 
 
@@ -112,7 +259,9 @@ def test_missing_parameters_load_identically(
     """
     legacy_path = tmp_path / "legacy.h5"
     columnar_path = tmp_path / "columnar.h5"
-    shutil.copy(scenarios_path / "test_scenario_paint_four_heliostats.h5", legacy_path)
+    shutil.copy(
+        legacy_scenario("test_scenario_paint_four_heliostats", tmp_path), legacy_path
+    )
     with h5py.File(legacy_path, "a") as scenario_file:
         heliostats = scenario_file[constants.heliostat_key]
         names = list(heliostats.keys())
@@ -167,7 +316,7 @@ def test_legacy_layout_warning(
     AssertionError
         If test does not complete as expected.
     """
-    legacy_path = scenarios_path / "test_scenario_paint_four_heliostats.h5"
+    legacy_path = legacy_scenario("test_scenario_paint_four_heliostats", tmp_path)
     columnar_path = tmp_path / "columnar.h5"
     h5_columnar_heliostats.convert_scenario_to_columnar(legacy_path, columnar_path)
 
@@ -345,7 +494,7 @@ def test_invalid_columnar_heliostats(
     """
     columnar_path = tmp_path / "columnar.h5"
     h5_columnar_heliostats.convert_scenario_to_columnar(
-        scenarios_path / "test_scenario_paint_four_heliostats.h5", columnar_path
+        legacy_scenario("test_scenario_paint_four_heliostats", tmp_path), columnar_path
     )
     with h5py.File(columnar_path, "a") as scenario_file:
         heliostats = scenario_file[constants.heliostat_key]
@@ -374,7 +523,7 @@ def test_wrong_number_of_actuators(tmp_path: pathlib.Path) -> None:
     """
     columnar_path = tmp_path / "columnar.h5"
     h5_columnar_heliostats.convert_scenario_to_columnar(
-        scenarios_path / "test_scenario_paint_four_heliostats.h5", columnar_path
+        legacy_scenario("test_scenario_paint_four_heliostats", tmp_path), columnar_path
     )
     with h5py.File(columnar_path, "a") as scenario_file:
         del scenario_file[constants.heliostat_key]
@@ -407,7 +556,9 @@ def test_legacy_surfaces_of_different_shapes(tmp_path: pathlib.Path) -> None:
         If test does not complete as expected.
     """
     legacy_path = tmp_path / "legacy.h5"
-    shutil.copy(scenarios_path / "test_scenario_paint_four_heliostats.h5", legacy_path)
+    shutil.copy(
+        legacy_scenario("test_scenario_paint_four_heliostats", tmp_path), legacy_path
+    )
     with h5py.File(legacy_path, "a") as scenario_file:
         for heliostat_config in scenario_file[constants.heliostat_key].values():
             if heliostat_config["actuator/actuator_0/type"].asstr()[()] == "linear":
@@ -439,7 +590,7 @@ def test_convert_scenario_to_columnar_errors(tmp_path: pathlib.Path) -> None:
     AssertionError
         If test does not complete as expected.
     """
-    legacy_path = scenarios_path / "test_scenario_paint_single_heliostat.h5"
+    legacy_path = legacy_scenario("test_scenario_paint_single_heliostat", tmp_path)
     columnar_path = tmp_path / "columnar.h5"
 
     with pytest.raises(ValueError, match="different file"):

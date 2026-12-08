@@ -16,8 +16,9 @@ from artist.nurbs.utils import (
     create_nurbs_evaluation_grid,
     create_planar_nurbs_control_points,
 )
+from artist.raytracing import blocking
 from artist.util import constants, indices, type_registry
-from artist.util.config import SurfaceConfig
+from artist.util.config import MirrorConfig, SurfaceConfig
 from artist.util.env import get_device
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ class HeliostatField:
     number_of_heliostats_per_group : torch.Tensor
         The number of heliostats per group.
         Shape is ``[number_of_heliostat_groups]``.
+    heliostat_field_lbvh : dict[str, torch.Tensor] | None
+        Linear bounding volume hierarchies for the complete heliostat field.
 
     Methods
     -------
@@ -48,6 +51,8 @@ class HeliostatField:
         Load a heliostat field from an HDF5 file.
     update_surfaces()
         Update surface points and normals using new NURBS control points.
+    construct_heliostat_field_lbvh()
+        Construct the acceleration structure for shading and blocking.
     """
 
     def __init__(
@@ -76,6 +81,7 @@ class HeliostatField:
             ],
             device=device,
         )
+        self.heliostat_field_lbvh = None
 
     @classmethod
     def from_hdf5(
@@ -88,6 +94,7 @@ class HeliostatField:
         change_number_of_control_points_per_facet: torch.Tensor | None = None,
         device: torch.device | None = None,
         surface_evaluation_chunk_size: int = 1024,
+        mirror_config: MirrorConfig | None = None,
     ) -> Self:
         """
         Load a heliostat field from an HDF5 file.
@@ -122,6 +129,8 @@ class HeliostatField:
         surface_evaluation_chunk_size : int
             The maximum number of heliostats whose surfaces are evaluated in one batched NURBS evaluation
             (default is 1024). Larger values are faster but need more memory on the device.
+        mirror_config : MirrorConfig | None
+            The optical mirror properties of all heliostats (default is None). If None, the defaults are used.
 
         Raises
         ------
@@ -178,6 +187,9 @@ class HeliostatField:
                                 (groups[group_key][key], value)
                             )
 
+        # The optical mirror properties apply to all heliostats.
+        if mirror_config is None:
+            mirror_config = MirrorConfig()
         heliostat_groups = []
         for group_key, group in groups.items():
             number_of_heliostats = len(group[constants.names])
@@ -219,6 +231,8 @@ class HeliostatField:
                     actuator_parameters_optimizable=group[
                         constants.actuator_parameters_optimizable
                     ].to(device),
+                    mirror_roughness=mirror_config.mirror_roughness,
+                    mirror_reflectivity=mirror_config.mirror_reflectivity,
                     device=device,
                 )
             )
@@ -474,22 +488,32 @@ class HeliostatField:
                     else cast(torch.Tensor, prototype_actuators[key]).to(cpu),
                 )
 
-            # As before, the surface points are evaluated from the control points in the file, the changed
-            # control points only replace the stored control points.
-            group[constants.evaluation_control_points] = group[
-                constants.facet_control_points
-            ]
             if change_number_of_control_points_per_facet is not None:
                 group[constants.facet_control_points] = torch.stack(
                     [
                         create_planar_nurbs_control_points(
                             number_of_control_points=change_number_of_control_points_per_facet,
                             canting=canting,
+                            degrees=degrees[
+                                0
+                            ],  # Assumption: all facets share the same degree.
                             device=cpu,
                         )
-                        for canting in group[constants.facets_canting]
+                        for canting, degrees in zip(
+                            group[constants.facets_canting],
+                            group[constants.facet_degrees],
+                        )
                     ]
                 )
+                if rank == 0:
+                    log.info(
+                        f"Replacing stored control points by ideal planar control points "
+                        f"({change_number_of_control_points_per_facet.tolist()} per facet) for group "
+                        f"{kinematics_type}_{actuator_type}; surface points are re-evaluated from these."
+                    )
+            group[constants.evaluation_control_points] = group[
+                constants.facet_control_points
+            ]
             groups[f"{kinematics_type}_{actuator_type}"] = group
 
         if rank == 0:
@@ -651,8 +675,8 @@ class HeliostatField:
         """
         Update surface points and normals using new NURBS control points.
 
-        Parameter
-        ---------
+        Parameters
+        ----------
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ``ARTIST`` will automatically select the most appropriate
@@ -711,6 +735,56 @@ class HeliostatField:
                 -1,
                 4,
             ).detach()
+
+    def construct_heliostat_field_lbvh(
+        self,
+        device: torch.device | None = None,
+    ) -> None:
+        """
+        Construct the acceleration structure for shading and blocking.
+
+        Compute the corner coordinates of each heliostat and use them to construct a linear bounding volume hierarchy (LBVH).
+        The four corners of each heliostat are ordered as follows: lower east, lower west, upper west, upper east.
+        Each heliostat is represented as a vertical rectangle centered at its position, with dimensions determined by its width and height.
+        The heliostats are vertically aligned to achieve maximal blocking, resulting in an LBVH that conservatively bounds the heliostat
+        field and ensures that no relevant heliostats are missed during traversal.
+
+        Parameters
+        ----------
+        device : torch.device | None
+            The device on which to perform computations or load tensors and models (default is None).
+            If None, ``ARTIST`` will automatically select the most appropriate
+            device (CUDA or CPU) based on availability and OS.
+        """
+        device = get_device(device=device)
+
+        all_primitives = []
+
+        for group in self.heliostat_groups:
+            width = group.heliostat_dimensions[indices.heliostat_width] / 2
+            height = group.heliostat_dimensions[indices.heliostat_height] / 2
+
+            # Arrangement: lower east, lower west, upper west, upper east.
+            offsets = torch.tensor(
+                [
+                    [-width, 0, -height, 0],
+                    [width, 0, -height, 0],
+                    [width, 0, height, 0],
+                    [-width, 0, height, 0],
+                ],
+                device=device,
+            )
+
+            heliostat_primitives_corners = (
+                group.positions[:, None, :] + offsets[None, :, :]
+            )
+            all_primitives.append(heliostat_primitives_corners)
+
+        # Build the linear bounding volume hierarchy (LBVH).
+        self.heliostat_field_lbvh = blocking.build_linear_bounding_volume_hierarchies(
+            primitives_corners=torch.cat(all_primitives, dim=0),
+            device=device,
+        )
 
 
 def _select(

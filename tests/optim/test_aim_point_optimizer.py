@@ -121,9 +121,9 @@ def test_aim_point_optimizer(
         constants.early_stopping_window: early_stopping_window,
     }
     constraint_dict = {
-        constants.rho_flux_integral: 1.0,
-        constants.rho_local_flux: 1.0,
-        constants.rho_intercept: 1.0,
+        constants.intercepted_loss_weight: 8,
+        constants.energy_tolerance: 0.01,
+        constants.rho_local_flux: 0.5,
         constants.max_flux_density: 1000000,
     }
     # Combine configurations.
@@ -158,7 +158,7 @@ def test_aim_point_optimizer(
     )
 
     # Optimize the aim points.
-    _, _, _, _, _ = aim_point_optimizer.optimize(loss_definition=loss, device=device)
+    _, _ = aim_point_optimizer.optimize(loss_definition=loss, device=device)
 
     for index, heliostat_group in enumerate(scenario.heliostat_field.heliostat_groups):
         expected_path = pathlib.Path(ARTIST_ROOT) / "tests/data/expected_test_data.pt"

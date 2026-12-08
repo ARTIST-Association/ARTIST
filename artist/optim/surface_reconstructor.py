@@ -12,7 +12,7 @@ from artist.io.calibration_parser import CalibrationDataParser
 from artist.nurbs.surfaces import NURBSSurfaces
 from artist.nurbs.utils import create_nurbs_evaluation_grid
 from artist.optim import training
-from artist.optim.loss import KLDivergenceLoss, Loss, PixelLoss, reduce_loss_per_sample
+from artist.optim.loss import KLDivergenceLoss, Loss, reduce_loss_per_sample
 from artist.optim.regularizers import IdealSurfaceRegularizer, SmoothnessRegularizer
 from artist.raytracing.heliostat_ray_tracer import HeliostatRayTracer
 from artist.scenario.scenario import Scenario
@@ -45,7 +45,7 @@ class SurfaceReconstructor:
         and heliostat-group-to-ranks mapping.
     scenario : Scenario
         The scenario.
-    data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+    data : dict[str, Any]
         The data parser and the mapping of heliostat name and calibration data.
     optimizer_dict : dict[str, Any]
         The parameters for the optimization.
@@ -87,18 +87,12 @@ class SurfaceReconstructor:
         self,
         ddp_setup: DdpSetup,
         scenario: Scenario,
-        data: dict[
-            str,
-            CalibrationDataParser
-            | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-        ],
+        data: dict[str, Any],
         optimization_configuration: dict[str, Any],
         dni: float | None = None,
         number_of_surface_points: torch.Tensor = torch.tensor([50, 50]),
         bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
         epsilon: float | None = 1e-12,
-        plot_results: bool = False,
-        device: torch.device | None = None,
     ) -> None:
         """
         Initialize the surface reconstructor.
@@ -110,7 +104,7 @@ class SurfaceReconstructor:
             and heliostat-group-to-ranks mapping.
         scenario : Scenario
             The scenario.
-        data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+        data : dict[str, Any]
             The data parser and the mapping of heliostat name and calibration data.
         optimization_configuration : dict[str, Any]
             The parameters for the optimizer, learning rate scheduler, early stopping, and constraints.
@@ -132,10 +126,8 @@ class SurfaceReconstructor:
             If None, ``ARTIST`` will automatically select the most appropriate
             device (CUDA or CPU) based on availability and OS.
         """
-        device = get_device(device=device)
-
+        device = ddp_setup["device"]
         rank = ddp_setup["rank"]
-
         if rank == 0:
             log.info("Create a surface reconstructor.")
 
@@ -149,10 +141,8 @@ class SurfaceReconstructor:
         self.dni = dni
         self.bitmap_resolution = bitmap_resolution.to(device)
         self.epsilon = epsilon
-        self.plot_results = plot_results
 
-        self.validation_loss_pixel = PixelLoss()
-        self.validation_loss_kl_div = KLDivergenceLoss()
+        self.batch_size_outer = self.optimizer_dict[constants.batch_size_outer]
 
     def _validate(
         self,
@@ -160,7 +150,7 @@ class SurfaceReconstructor:
         data_split: training.TrainTestSplit,
         evaluation_points: torch.Tensor,
         device: torch.device | None = None,
-    ) -> dict[str, torch.Tensor]:
+    ) -> torch.Tensor:
         """
         Validate the surface reconstruction for a specified heliostat group on the test data.
 
@@ -189,10 +179,14 @@ class SurfaceReconstructor:
 
         Returns
         -------
-        dict[str, torch.Tensor]
-            Test losses per sample.
+        torch.Tensor
+            Validation losses per sample.
         """
         device = get_device(device=device)
+
+        # Without validation samples there is nothing to validate.
+        if data_split.target_area_indices_test.numel() == 0:
+            return torch.empty(0, device=device)
 
         heliostat_group.activate_heliostats(
             active_heliostats_mask=data_split.active_heliostats_mask_test,
@@ -238,16 +232,17 @@ class SurfaceReconstructor:
         ray_tracer = HeliostatRayTracer(
             scenario=self.scenario,
             heliostat_group=heliostat_group,
-            blocking_active=False,
+            occlusion_active=False,
             world_size=self.ddp_setup["heliostat_group_world_size"],
             rank=self.ddp_setup["heliostat_group_rank"],
             batch_size=self.optimizer_dict[constants.batch_size],
             random_seed=self.ddp_setup["heliostat_group_rank"],
             dni=self.dni,
             bitmap_resolution=self.bitmap_resolution,
+            device=device,
         )
 
-        flux_prediction, _, _, _ = ray_tracer.trace_rays(
+        flux_prediction, _ = ray_tracer.trace_rays(
             incident_ray_directions=data_split.incident_ray_directions_test,
             active_heliostats_mask=data_split.active_heliostats_mask_test,
             target_area_indices=data_split.target_area_indices_test,
@@ -261,9 +256,12 @@ class SurfaceReconstructor:
             device=device,
         )
 
-        indices_for_local_rank = ray_tracer.get_sampler_indices()
+        indices_for_local_rank = torch.tensor(
+            ray_tracer.distortions_sampler.rank_indices, device=device
+        )
 
-        loss_pixel_per_sample = self.validation_loss_pixel(
+        loss_definition = KLDivergenceLoss()
+        kl_div_per_sample = loss_definition(
             prediction=cropped_flux_distributions,
             ground_truth=data_split.flux_measured_test[indices_for_local_rank],
             reduction_dimensions=(
@@ -271,36 +269,14 @@ class SurfaceReconstructor:
                 2,
             ),
         )
-        loss_kl_div_per_sample = self.validation_loss_kl_div(
-            prediction=cropped_flux_distributions,
-            ground_truth=data_split.flux_measured_test[indices_for_local_rank],
-            reduction_dimensions=(
-                1,
-                2,
-            ),
-        )
 
-        test_loss_pixel = reduce_loss_per_sample(
-            loss_per_sample=loss_pixel_per_sample,
-            number_of_samples_per_heliostat=data_split.number_of_test_samples,
-            reduction=partial(torch.mean, dim=-1),
-        )
-        test_loss_kl_div = reduce_loss_per_sample(
-            loss_per_sample=loss_kl_div_per_sample,
+        validation_loss = reduce_loss_per_sample(
+            loss_per_sample=kl_div_per_sample,
             number_of_samples_per_heliostat=data_split.number_of_test_samples,
             reduction=partial(torch.mean, dim=-1),
         )
 
-        log.info(
-            "pixel mean: %.5f, kl-div mean: %.5f",
-            torch.mean(test_loss_pixel).item(),
-            torch.mean(test_loss_kl_div).item(),
-        )
-
-        return {
-            "pixel_loss": test_loss_pixel,
-            "kl_div": test_loss_kl_div,
-        }
+        return validation_loss
 
     def _initialize_reconstruction_bookkeeping(
         self, device: torch.device
@@ -341,7 +317,7 @@ class SurfaceReconstructor:
         return final_loss_per_heliostat, final_loss_start_indices
 
     def _parse_group_calibration_data(
-        self, heliostat_group: HeliostatGroup, device: torch.device
+        self, batch_data, heliostat_group: HeliostatGroup, device: torch.device
     ) -> tuple[
         torch.Tensor,
         torch.Tensor,
@@ -366,10 +342,10 @@ class SurfaceReconstructor:
             The measured flux, measured focal spots, incident ray directions, motor positions,
             active heliostats mask, and target area indices.
         """
-        parser = cast(CalibrationDataParser, self.data[constants.data_parser])
+        parser = cast(CalibrationDataParser, batch_data[constants.data_parser])
         heliostat_mapping = cast(
             list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-            self.data[constants.heliostat_data_mapping],
+            batch_data[constants.heliostat_data_mapping],
         )
         return parser.parse_data_for_reconstruction(
             heliostat_data_mapping=heliostat_mapping,
@@ -557,17 +533,18 @@ class SurfaceReconstructor:
         ray_tracer = HeliostatRayTracer(
             scenario=self.scenario,
             heliostat_group=heliostat_group,
-            blocking_active=False,
+            occlusion_active=False,
             world_size=self.ddp_setup["heliostat_group_world_size"],
             rank=self.ddp_setup["heliostat_group_rank"],
             batch_size=self.optimizer_dict[constants.batch_size],
             random_seed=self.ddp_setup["heliostat_group_rank"],
             bitmap_resolution=self.bitmap_resolution,
             dni=self.dni,
+            device=device,
         )
 
         # Perform heliostat-based ray tracing to obtain simulated flux from current reconstructed surfaces.
-        flux_prediction_train, _, _, _ = ray_tracer.trace_rays(
+        flux_prediction_train, _ = ray_tracer.trace_rays(
             incident_ray_directions=data_split.incident_ray_directions_train,
             active_heliostats_mask=data_split.active_heliostats_mask_train,
             target_area_indices=data_split.target_area_indices_train,
@@ -582,13 +559,16 @@ class SurfaceReconstructor:
             device=device,
         )
 
-        sample_indices_for_local_rank = ray_tracer.get_sampler_indices()
+        indices_for_local_rank = torch.tensor(
+            ray_tracer.distortions_sampler.rank_indices, device=device
+        )
+
         local_indices = (
-            sample_indices_for_local_rank[:: data_split.number_of_train_samples]
+            indices_for_local_rank[:: data_split.number_of_train_samples]
             // data_split.number_of_train_samples
         )
 
-        return cropped_flux_predictions, sample_indices_for_local_rank, local_indices
+        return cropped_flux_predictions, indices_for_local_rank, local_indices
 
     def _compute_flux_integral_constraint(
         self,
@@ -598,7 +578,7 @@ class SurfaceReconstructor:
         rho_flux_integral: float,
         energy_tolerance: float,
         data_split: training.TrainTestSplit,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the Augmented-Lagrangian flux integral constraint.
 
@@ -625,8 +605,6 @@ class SurfaceReconstructor:
         torch.Tensor
             The flux integral constraint per heliostat.
         torch.Tensor
-            The relative differences of the flux integrals per sample.
-        torch.Tensor
             The clamped flux constraint per heliostat.
         """
         flux_integrals_relative_differences = (
@@ -649,7 +627,6 @@ class SurfaceReconstructor:
         )
         return (
             flux_integrals_constraint,
-            flux_integrals_relative_differences,
             flux_constraint_per_heliostat,
         )
 
@@ -790,8 +767,7 @@ class SurfaceReconstructor:
     def _synchronize_reconstruction_across_ranks(
         self,
         final_loss_per_heliostat: torch.Tensor,
-        loss_history: list[dict[str, list[float] | dict[str, torch.Tensor]]],
-    ) -> list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]:
+    ) -> None:
         """
         Synchronize the reconstruction results across all distributed ranks.
 
@@ -805,11 +781,6 @@ class SurfaceReconstructor:
             Shape is ``[total_number_of_heliostats_in_scenario]``.
         loss_history : list[dict[str, list[float] | dict[str, torch.Tensor]]]
             The local rank's loss histories per heliostat group.
-
-        Returns
-        -------
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-            Loss histories grouped by rank.
         """
         rank = self.ddp_setup["rank"]
 
@@ -825,27 +796,14 @@ class SurfaceReconstructor:
             torch.distributed.all_reduce(
                 final_loss_per_heliostat, op=torch.distributed.ReduceOp.MIN
             )
-            final_loss_history_all_groups: list[
-                list[dict[str, list[float] | dict[str, torch.Tensor]]]
-            ] = [[] for _ in range(self.ddp_setup["world_size"])]
-            torch.distributed.all_gather_object(
-                final_loss_history_all_groups, loss_history
-            )
 
             log.info(f"Rank: {rank}, synchronized after surface reconstruction.")
-
-        else:
-            final_loss_history_all_groups = [loss_history]
-
-        return final_loss_history_all_groups
 
     def reconstruct_surfaces(
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[
-        torch.Tensor, list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-    ]:
+    ) -> torch.Tensor:
         """
         Reconstruct NURBS surfaces from bitmaps.
 
@@ -863,18 +821,6 @@ class SurfaceReconstructor:
         torch.Tensor
             The final reconstruction loss per heliostat, one entry per heliostat in the scenario.
             Shape is ``[total_number_of_heliostats_in_scenario]``.
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]]
-            Loss histories over epochs grouped by rank.
-
-            - Outer list: one entry per rank.
-            - Inner list: one entry per heliostat group processed on that rank.
-            - Each group entry is a dict with keys:
-              ``"total_loss"``, ``"flux_loss"``, ``"smoothness_regularizer"``,
-              ``"ideal_regularizer"``, ``"flux_integral"``, and
-              ``"flux_integral_constraint"``.
-              Each value is a list of per-epoch scalar floats.
-
-              In non-distributed mode, this is a single-rank container: ``[local_group_histories]``.
         """
         device = get_device(device=device)
         rank = self.ddp_setup["rank"]
@@ -886,278 +832,255 @@ class SurfaceReconstructor:
             self._initialize_reconstruction_bookkeeping(device=device)
         )
 
-        # Rank-local history: one dict per processed heliostat group.
-        loss_history: list[dict[str, list[float] | dict[str, torch.Tensor]]] = []
+        data_mappings: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]] = (
+            self.data[constants.heliostat_data_mapping]
+        )
 
-        # Process only groups assigned to this rank.
-        for heliostat_group_index in self.ddp_setup["groups_to_ranks_mapping"][rank]:
-            heliostat_group: HeliostatGroup = (
-                self.scenario.heliostat_field.heliostat_groups[heliostat_group_index]
-            )
+        for i in range(0, len(data_mappings), self.batch_size_outer):
+            batch_data = {
+                constants.data_parser: self.data[constants.data_parser],
+                constants.heliostat_data_mapping: data_mappings[
+                    i : i + self.batch_size_outer
+                ],
+                constants.validation_sample_fraction: self.data[
+                    constants.validation_sample_fraction
+                ],
+            }
 
-            (
-                flux_measured,
-                focal_spots_measured,
-                incident_ray_directions,
-                motor_positions,
-                active_heliostats_mask,
-                target_area_indices,
-            ) = self._parse_group_calibration_data(
-                heliostat_group=heliostat_group, device=device
-            )
+            # Process only groups assigned to this rank.
+            for heliostat_group_index in self.ddp_setup["groups_to_ranks_mapping"][
+                rank
+            ]:
+                heliostat_group: HeliostatGroup = (
+                    self.scenario.heliostat_field.heliostat_groups[
+                        heliostat_group_index
+                    ]
+                )
 
-            # Skip groups with no active heliostats.
-            if active_heliostats_mask.sum() > 0:
-                data_split: training.TrainTestSplit = training.train_test_split(
-                    active_heliostats_mask=active_heliostats_mask,
-                    flux_measured=flux_measured,
-                    focal_spots_measured=focal_spots_measured,
-                    incident_ray_directions=incident_ray_directions,
-                    motor_positions=motor_positions,
-                    target_area_indices=target_area_indices,
+                (
+                    flux_measured,
+                    focal_spots_measured,
+                    incident_ray_directions,
+                    motor_positions,
+                    active_heliostats_mask,
+                    target_area_indices,
+                ) = self._parse_group_calibration_data(
+                    batch_data=batch_data,
+                    heliostat_group=heliostat_group,
                     device=device,
                 )
-                evaluation_points, original_control_points = (
-                    self._create_evaluation_grid_and_reference_points(
-                        heliostat_group=heliostat_group,
+
+                # Skip groups with no active heliostats.
+                if active_heliostats_mask.sum() > 0:
+                    if len(data_mappings) != len(heliostat_group.names):
+                        log.warning(
+                            "Not all heliostats in this group are being reconstructed!"
+                        )
+
+                    data_split: training.TrainTestSplit = training.train_test_split(
                         active_heliostats_mask=active_heliostats_mask,
+                        flux_measured=flux_measured,
+                        focal_spots_measured=focal_spots_measured,
+                        incident_ray_directions=incident_ray_directions,
+                        motor_positions=motor_positions,
+                        target_area_indices=target_area_indices,
+                        test_fraction=batch_data[constants.validation_sample_fraction],
                         device=device,
                     )
-                )
-
-                optimizer, scheduler, early_stopper = (
-                    self._setup_optimizer_scheduler_early_stopping(
-                        heliostat_group=heliostat_group
-                    )
-                )
-
-                # Set up Augmented-Lagrangian constraint for energy conservation.
-                flux_integrals_reference = torch.zeros_like(active_heliostats_mask)
-                lambda_flux_integral = 0.0
-                rho_flux_integral = self.constraint_dict[constants.rho_flux_integral]
-                energy_tolerance = self.constraint_dict[constants.energy_tolerance]
-                # Set up regularizers: Keep reconstructed surface smooth and close to ideal/original.
-                ideal_surface_regularizer = IdealSurfaceRegularizer(
-                    reduction_dimensions=(1,)
-                )
-                smoothness_regularizer = SmoothnessRegularizer(
-                    reduction_dimensions=(1,)
-                )
-                weight_smoothness = self.constraint_dict[constants.weight_smoothness]
-                weight_ideal_surface = self.constraint_dict[
-                    constants.weight_ideal_surface
-                ]
-
-                # Set up per-epoch logging/history buffers.
-                total_loss_history = []
-                flux_loss_history = []
-                flux_integral_history = []
-                smoothness_history = []
-                ideal_history = []
-                flux_integral = []
-
-                # Start the optimization.
-                total_loss = torch.inf
-                epoch = 0
-                log_step = (
-                    self.optimizer_dict[constants.max_epoch]
-                    if self.optimizer_dict[constants.log_step] == 0
-                    else self.optimizer_dict[constants.log_step]
-                )
-                while (
-                    total_loss > float(self.optimizer_dict[constants.tolerance])
-                    and epoch <= self.optimizer_dict[constants.max_epoch]
-                ):
-                    optimizer.zero_grad()
-
-                    (
-                        cropped_flux_predictions,
-                        sample_indices_for_local_rank,
-                        local_indices,
-                    ) = self._predict_flux(
-                        heliostat_group=heliostat_group,
-                        evaluation_points=evaluation_points,
-                        data_split=data_split,
-                        device=device,
-                    )
-
-                    # Compute loss from prediction vs. measured flux.
-                    flux_loss_per_sample = loss_definition(
-                        prediction=cropped_flux_predictions,
-                        ground_truth=data_split.flux_measured_train[
-                            sample_indices_for_local_rank
-                        ],
-                        target_area_indices=data_split.target_area_indices_train[
-                            sample_indices_for_local_rank
-                        ],
-                        reduction_dimensions=(
-                            indices.batched_bitmap_e,
-                            indices.batched_bitmap_u,
-                        ),
-                        device=device,
-                    )
-
-                    flux_loss_per_heliostat = reduce_loss_per_sample(
-                        loss_per_sample=flux_loss_per_sample,
-                        number_of_samples_per_heliostat=data_split.number_of_train_samples,
-                        reduction=partial(torch.mean, dim=-1),
-                    )
-
-                    # Add Augmented-Lagrangian constraint to ensure that flux integral is conserved,
-                    # i.e., intensity does not get lost.
-                    if epoch == 0:
-                        flux_integrals_reference = cropped_flux_predictions.sum(
-                            dim=(indices.batched_bitmap_e, indices.batched_bitmap_u)
-                        ).detach()
-                    (
-                        flux_integrals_constraint,
-                        flux_integrals_relative_differences,
-                        flux_constraint_per_heliostat,
-                    ) = self._compute_flux_integral_constraint(
-                        cropped_flux_predictions=cropped_flux_predictions,
-                        flux_integrals_reference=flux_integrals_reference,
-                        lambda_flux_integral=lambda_flux_integral,
-                        rho_flux_integral=rho_flux_integral,
-                        energy_tolerance=energy_tolerance,
-                        data_split=data_split,
-                    )
-
-                    # Regularization terms.
-                    (
-                        alpha,
-                        smoothness_loss_per_heliostat,
-                        beta,
-                        ideal_surface_loss_per_heliostat,
-                    ) = self._compute_regularization_terms(
-                        heliostat_group=heliostat_group,
-                        original_control_points=original_control_points,
-                        local_indices=local_indices,
-                        data_split=data_split,
-                        flux_loss_per_heliostat=flux_loss_per_heliostat,
-                        smoothness_regularizer=smoothness_regularizer,
-                        ideal_surface_regularizer=ideal_surface_regularizer,
-                        weight_smoothness=weight_smoothness,
-                        weight_ideal_surface=weight_ideal_surface,
-                        device=device,
-                    )
-
-                    # Final per-heliostat loss
-                    total_loss_per_heliostat = (
-                        flux_loss_per_heliostat
-                        + flux_integrals_constraint
-                        + alpha * smoothness_loss_per_heliostat
-                        + beta * ideal_surface_loss_per_heliostat
-                    )
-
-                    total_loss = torch.mean(total_loss_per_heliostat)
-
-                    total_loss.backward()
-
-                    # Update Augmented-Lagrangian multiplier.
-                    with torch.no_grad():
-                        lambda_flux_integral = torch.clamp(
-                            lambda_flux_integral
-                            + rho_flux_integral * flux_constraint_per_heliostat,
-                            min=0.0,
+                    evaluation_points, original_control_points = (
+                        self._create_evaluation_grid_and_reference_points(
+                            heliostat_group=heliostat_group,
+                            active_heliostats_mask=active_heliostats_mask,
+                            device=device,
                         )
-
-                    self._synchronize_and_lock_gradients(
-                        optimizer=optimizer, device=device
                     )
 
-                    optimizer.step()
-                    if isinstance(
-                        scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+                    optimizer, scheduler, early_stopper = (
+                        self._setup_optimizer_scheduler_early_stopping(
+                            heliostat_group=heliostat_group
+                        )
+                    )
+
+                    # Set up Augmented-Lagrangian constraint for energy conservation.
+                    flux_integrals_reference = torch.zeros_like(active_heliostats_mask)
+                    lambda_flux_integral = 0.0
+                    rho_flux_integral = self.constraint_dict[
+                        constants.rho_flux_integral
+                    ]
+                    energy_tolerance = self.constraint_dict[constants.energy_tolerance]
+                    # Set up regularizers: Keep reconstructed surface smooth and close to ideal/original.
+                    ideal_surface_regularizer = IdealSurfaceRegularizer(
+                        reduction_dimensions=(1,)
+                    )
+                    smoothness_regularizer = SmoothnessRegularizer(
+                        reduction_dimensions=(1,)
+                    )
+                    weight_smoothness = self.constraint_dict[
+                        constants.weight_smoothness
+                    ]
+                    weight_ideal_surface = self.constraint_dict[
+                        constants.weight_ideal_surface
+                    ]
+
+                    # Start the optimization.
+                    total_loss = torch.inf
+                    epoch = 0
+                    log_step = (
+                        self.optimizer_dict[constants.max_epoch]
+                        if self.optimizer_dict[constants.log_step] == 0
+                        else self.optimizer_dict[constants.log_step]
+                    )
+                    while (
+                        total_loss > float(self.optimizer_dict[constants.tolerance])
+                        and epoch <= self.optimizer_dict[constants.max_epoch]
                     ):
-                        scheduler.step(total_loss.detach())
-                    else:
-                        scheduler.step()
+                        optimizer.zero_grad()
 
-                    is_last_epoch = (
-                        epoch == self.optimizer_dict[constants.max_epoch] - 1
-                    )
-                    stop = early_stopper.step(total_loss.item())
-
-                    if epoch % log_step == 0 or is_last_epoch or stop:
-                        log.info(
-                            f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}",
+                        (
+                            cropped_flux_predictions,
+                            sample_indices_for_local_rank,
+                            local_indices,
+                        ) = self._predict_flux(
+                            heliostat_group=heliostat_group,
+                            evaluation_points=evaluation_points,
+                            data_split=data_split,
+                            device=device,
                         )
 
+                        # Compute loss from prediction vs. measured flux.
+                        flux_loss_per_sample = loss_definition(
+                            prediction=cropped_flux_predictions,
+                            ground_truth=data_split.flux_measured_train[
+                                sample_indices_for_local_rank
+                            ],
+                            target_area_indices=data_split.target_area_indices_train[
+                                sample_indices_for_local_rank
+                            ],
+                            reduction_dimensions=(
+                                indices.batched_bitmap_e,
+                                indices.batched_bitmap_u,
+                            ),
+                            device=device,
+                        )
+
+                        flux_loss_per_heliostat = reduce_loss_per_sample(
+                            loss_per_sample=flux_loss_per_sample,
+                            number_of_samples_per_heliostat=data_split.number_of_train_samples,
+                            reduction=partial(torch.mean, dim=-1),
+                        )
+
+                        # Add Augmented-Lagrangian constraint to ensure that flux integral is conserved,
+                        # i.e., intensity does not get lost.
+                        if epoch == 0:
+                            flux_integrals_reference = cropped_flux_predictions.sum(
+                                dim=(indices.batched_bitmap_e, indices.batched_bitmap_u)
+                            ).detach()
+                        (
+                            flux_integrals_constraint,
+                            flux_constraint_per_heliostat,
+                        ) = self._compute_flux_integral_constraint(
+                            cropped_flux_predictions=cropped_flux_predictions,
+                            flux_integrals_reference=flux_integrals_reference,
+                            lambda_flux_integral=lambda_flux_integral,
+                            rho_flux_integral=rho_flux_integral,
+                            energy_tolerance=energy_tolerance,
+                            data_split=data_split,
+                        )
+
+                        # Regularization terms.
+                        (
+                            alpha,
+                            smoothness_loss_per_heliostat,
+                            beta,
+                            ideal_surface_loss_per_heliostat,
+                        ) = self._compute_regularization_terms(
+                            heliostat_group=heliostat_group,
+                            original_control_points=original_control_points,
+                            local_indices=local_indices,
+                            data_split=data_split,
+                            flux_loss_per_heliostat=flux_loss_per_heliostat,
+                            smoothness_regularizer=smoothness_regularizer,
+                            ideal_surface_regularizer=ideal_surface_regularizer,
+                            weight_smoothness=weight_smoothness,
+                            weight_ideal_surface=weight_ideal_surface,
+                            device=device,
+                        )
+
+                        # Final per-heliostat loss
+                        total_loss_per_heliostat = (
+                            flux_loss_per_heliostat
+                            + flux_integrals_constraint
+                            + alpha * smoothness_loss_per_heliostat
+                            + beta * ideal_surface_loss_per_heliostat
+                        )
+
+                        total_loss = torch.mean(total_loss_per_heliostat)
+
+                        total_loss.backward()
+
+                        # Update Augmented-Lagrangian multiplier.
                         with torch.no_grad():
-                            test_loss = self._validate(
-                                heliostat_group=heliostat_group,
-                                data_split=data_split,
-                                evaluation_points=evaluation_points,
-                                device=device,
+                            lambda_flux_integral = torch.clamp(
+                                lambda_flux_integral
+                                + rho_flux_integral * flux_constraint_per_heliostat,
+                                min=0.0,
                             )
 
-                    # Early stopping when loss did not improve for a predefined number of epochs.
-                    if stop:
-                        log.info(f"Early stopping at epoch {epoch}.")
-                        break
+                        self._synchronize_and_lock_gradients(
+                            optimizer=optimizer, device=device
+                        )
 
-                    total_loss_history.append(total_loss.detach().cpu().item())
-                    flux_loss_history.append(
-                        flux_loss_per_heliostat.mean().detach().cpu().item()
+                        optimizer.step()
+                        if isinstance(
+                            scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+                        ):
+                            scheduler.step(total_loss.detach())
+                        else:
+                            scheduler.step()
+
+                        if epoch % log_step == 0:
+                            with torch.no_grad():
+                                validation_loss = self._validate(
+                                    heliostat_group=heliostat_group,
+                                    data_split=data_split,
+                                    evaluation_points=evaluation_points,
+                                    device=device,
+                                )
+                            log.info(
+                                f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}, Validation loss: {validation_loss.mean()}, LR: {optimizer.param_groups[0]['lr']}",
+                            )
+
+                        # Early stopping when the training loss did not improve for a predefined number of epochs.
+                        if early_stopper.step(total_loss.item()):
+                            log.info(
+                                f"Rank: {rank}, Early stopping at epoch {epoch}, Loss: {total_loss}."
+                            )
+                            break
+
+                        epoch += 1
+
+                    global_active_indices = torch.nonzero(
+                        active_heliostats_mask != 0, as_tuple=True
+                    )[0]
+
+                    rank_active_indices_global = global_active_indices[local_indices]
+
+                    final_indices = (
+                        rank_active_indices_global
+                        + final_loss_start_indices[heliostat_group_index]
                     )
-                    flux_integral.append(
-                        flux_integrals_relative_differences.mean().detach().cpu().item()
-                    )
-                    smoothness_history.append(
-                        (alpha * smoothness_loss_per_heliostat)
-                        .mean()
-                        .detach()
-                        .cpu()
-                        .item()
-                    )
-                    ideal_history.append(
-                        (beta * ideal_surface_loss_per_heliostat)
-                        .mean()
-                        .detach()
-                        .cpu()
-                        .item()
-                    )
-                    flux_integral_history.append(
-                        flux_integrals_constraint.mean().detach().cpu().item()
-                    )
 
-                    epoch += 1
+                    final_loss_per_heliostat[final_indices] = total_loss_per_heliostat
 
-                loss_history.append(
-                    {
-                        "total_loss": total_loss_history,
-                        "flux_loss": flux_loss_history,
-                        "smoothness_regularizer": smoothness_history,
-                        "ideal_regularizer": ideal_history,
-                        "flux_integral": flux_integral,
-                        "flux_integral_constraint": flux_integral_history,
-                        "test_loss": test_loss,
-                    }
-                )
+                    log.info(f"Rank: {rank}, Surfaces reconstructed.")
 
-                global_active_indices = torch.nonzero(
-                    active_heliostats_mask != 0, as_tuple=True
-                )[0]
-
-                rank_active_indices_global = global_active_indices[local_indices]
-
-                final_indices = (
-                    rank_active_indices_global
-                    + final_loss_start_indices[heliostat_group_index]
-                )
-
-                final_loss_per_heliostat[final_indices] = total_loss_per_heliostat
-
-                log.info(f"Rank: {rank}, Surfaces reconstructed.")
-
-        final_loss_history_all_groups = self._synchronize_reconstruction_across_ranks(
+        self._synchronize_reconstruction_across_ranks(
             final_loss_per_heliostat=final_loss_per_heliostat,
-            loss_history=loss_history,
         )
 
         self.scenario.heliostat_field.update_surfaces(device=device)
 
-        return final_loss_per_heliostat.detach().cpu(), final_loss_history_all_groups
+        return final_loss_per_heliostat.detach().cpu()
 
     @staticmethod
     def lock_control_points_on_outer_edges(
