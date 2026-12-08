@@ -66,7 +66,7 @@ def _make_optimizer(ddp_setup, device, batch_size, checkpointing):
 
 def _flux_and_grads(opt, device):
     """One forward + backward exactly as in optimize(), returns flux and parameter grads."""
-    (params, scales, init_mp, masks, targets, incident, _) = (
+    (params, scales, init_mp, masks, targets, incident) = (
         opt._initialize_group_parameters(device)
     )
     with torch.no_grad():

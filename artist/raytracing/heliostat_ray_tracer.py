@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Iterator
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -66,10 +66,10 @@ class HeliostatRayTracer:
 
     Methods
     -------
-    get_sampler_indices()
-        Get the indices assigned to the current rank by the distributed sampler.
     trace_rays()
         Perform heliostat ray tracing.
+    trace_rays_per_target()
+        Perform heliostat ray tracing and accumulate the flux directly per target area.
     scatter_rays()
         Scatter the reflected rays around the preferred ray directions for each heliostat.
     get_bitmaps_per_target()
@@ -237,11 +237,23 @@ class HeliostatRayTracer:
 
     def _iterate_batches(self, device: torch.device) -> Iterator[torch.Tensor]:
         """
-        Yield sorted local active-heliostat indices for each batch on this rank.
+        Iterate over the active heliostats of this rank in batches.
 
-        Sorting keeps distortions, surface points, normals and the ray-to-heliostat
-        mapping in the same order (the old boolean-mask indexing implied sorted order
-        for the geometry but sampler order for the distortions/mapping).
+        The heliostat indices assigned to this rank by the distortions sampler are split into
+        batches of size ``batch_size``. The indices within each batch are sorted, so that the
+        distortions, surface points, surface normals and the ray-to-heliostat mapping are
+        accessed in the same order.
+
+        Parameters
+        ----------
+        device : torch.device
+            The device on which to create the index tensors.
+
+        Yields
+        ------
+        torch.Tensor
+            The sorted local indices of the active heliostats in the current batch.
+            Shape is ``[number_of_heliostats_in_batch]``.
         """
         rank_indices = torch.as_tensor(
             self.distortions_sampler.rank_indices, dtype=torch.long, device=device
@@ -249,7 +261,32 @@ class HeliostatRayTracer:
         for start in range(0, rank_indices.numel(), self.batch_size):
             yield rank_indices[start : start + self.batch_size].sort().values
 
-    def _run_batch(self, batch_number: int, *args):
+    def _run_batch(
+        self, batch_number: int, *args: Any
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """
+        Trace one batch of heliostats, using gradient checkpointing if activated.
+
+        If checkpointing is activated and gradients are required, the intermediate results of
+        ``_trace_batch()`` are not stored but recomputed in the backward pass. This reduces the
+        memory consumption at the cost of additional computation time.
+
+        Parameters
+        ----------
+        batch_number : int
+            The index of the current batch.
+        *args
+            The remaining arguments, passed on unchanged to ``_trace_batch()``.
+
+        Returns
+        -------
+        torch.Tensor
+            The resulting bitmaps per heliostat in the batch.
+            Shape is ``[number_of_heliostats_in_batch, bitmap_resolution_e, bitmap_resolution_u]``.
+        torch.Tensor
+            Intercept factor per heliostat in the batch.
+            Shape is ``[number_of_heliostats_in_batch]``.
+        """
         self._will_recompute = self.use_checkpointing and torch.is_grad_enabled()
         if self._will_recompute:
             return checkpoint(
@@ -267,14 +304,49 @@ class HeliostatRayTracer:
         batch_global_indices: torch.Tensor,
         device: torch.device,
     ) -> torch.Tensor:
-        """Shading primitive candidates for one batch, from the cache if available."""
+        """
+        Determine the shading primitive candidates for one batch of heliostats.
+
+        The rays from the surface points towards the sun are traversed through the LBVH of the
+        heliostat field to find all primitives that may shade the heliostats in this batch.
+        If a shading cache is available and already contains this batch, the cached candidates
+        are returned instead. The cache is only valid for one incident ray direction.
+
+        Parameters
+        ----------
+        batch_number : int
+            The index of the current batch, used as key in the shading cache.
+        batch_indices : torch.Tensor
+            The local indices of the active heliostats in this batch.
+            Shape is ``[number_of_heliostats_in_batch]``.
+        surface_points : torch.Tensor
+            The surface points of the heliostats in this batch.
+            Shape is ``[number_of_heliostats_in_batch, number_of_surface_points, 4]``.
+        sun_directions : torch.Tensor
+            The directions from the surface points towards the sun.
+            Shape is ``[number_of_heliostats_in_batch, number_of_rays, number_of_surface_points, 4]``.
+        batch_global_indices : torch.Tensor
+            The global indices of the heliostats in this batch, used to skip self-hits.
+            Shape is ``[number_of_heliostats_in_batch]``.
+        device : torch.device
+            The device on which to perform computations.
+
+        Raises
+        ------
+        ValueError
+            If the cached batch does not match the current batch, e.g., because the batch size,
+            the rank or the world size changed.
+
+        Returns
+        -------
+        torch.Tensor
+            The shading primitive candidates for this batch.
+        """
         cache = getattr(self, "_shading_cache", None)
         if cache is not None and batch_number in cache:
             cached_batch_indices, candidates = cache[batch_number]
-            assert torch.equal(cached_batch_indices, batch_indices), (
-                "Shading cache does not match the current batching "
-                "(batch size, rank or world size changed?)."
-            )
+            if not torch.equal(cached_batch_indices, batch_indices):
+                raise ValueError("Shading cache does not match the current batching.")
             return candidates
 
         candidates = blocking.lbvh_traversal(
@@ -313,20 +385,18 @@ class HeliostatRayTracer:
         torch.Tensor
             Bitmaps for the batch. Shape is ``[batch, bitmap_u, bitmap_e]``.
         torch.Tensor
-            Intercept factor for the batch. Shape is ``[batch]``.
+            Intercept factor for the batch. Shape is ``[1]``.
         """
         surface_points = self.heliostat_group.active_surface_points[batch_indices]
         surface_normals = self.heliostat_group.active_surface_normals[batch_indices]
         incident = incident_ray_directions[batch_indices]
         batch_target_area_indices = target_area_indices[batch_indices]
 
-        # Reflection per batch instead of for the whole group up front.
         preferred_reflection_directions = geometry.reflect(
             incident_ray_directions=incident[:, None, :],
             reflection_surface_normals=surface_normals,
         )
 
-        # Index distortions directly (no DataLoader collation copies kept alive).
         rays = self.scatter_rays(
             distortion_u=self.distortions_dataset.distortions_u[batch_indices].to(
                 device
@@ -521,9 +591,6 @@ class HeliostatRayTracer:
 
         return bitmaps, intercept_factors
 
-    # ------------------------------------------------------------------ #
-    # Public tracing APIs
-    # ------------------------------------------------------------------ #
     def trace_rays(
         self,
         incident_ray_directions: torch.Tensor,
@@ -533,12 +600,60 @@ class HeliostatRayTracer:
         shading_cache: dict[int, tuple[torch.Tensor, torch.Tensor]] | None = None,
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Per-heliostat bitmaps (unchanged API). Memory scales with N_active * H * W."""
+        """
+        Perform heliostat ray tracing.
+
+        Scatter the rays according to the distortions, calculate the intersections with the target planes,
+        and sample the resulting bitmaps on the target areas. The bitmaps are generated separately for each
+        active heliostat and are accessed individually.
+        If occlusion is activated in the ``HeliostatRayTracer``, rays that are blocked or shaded by other heliostats
+        are filtered out.
+
+        Parameters
+        ----------
+        incident_ray_directions : torch.Tensor
+            The direction of the incident rays as seen from the heliostats.
+            Shape is ``[number_of_active_heliostats, 4]``.
+        active_heliostats_mask : torch.Tensor
+            A mask where 0 indicates a deactivated heliostat and 1 an activated one.
+            An integer greater than 1 indicates that this heliostat is regarded multiple times.
+            Shape is ``[number_of_heliostats]``.
+        target_area_indices : torch.Tensor
+            The indices of the target areas for each active heliostat.
+            Shape is ``[number_of_active_heliostats]``.
+        ray_extinction_factor : float
+            Amount of global ray extinction, responsible for shading (default is 0.0 -> no extinction).
+        shading_cache : dict[int, tuple[torch.Tensor, torch.Tensor]] | None
+            Cache of shading primitive candidates per batch, valid for one incident ray
+            direction only. Filled on first use, reused afterwards. If None primitives are traversed every
+            call, this requires more memory and time.
+        device : torch.device | None
+            The device on which to perform computations or load tensors and models (default is None).
+            If None, ``ARTIST`` will automatically select the most appropriate
+            device (CUDA or CPU) based on availability and OS.
+
+        Raises
+        ------
+        ValueError
+            If not all heliostats used for ray tracing have been aligned.
+
+        Returns
+        -------
+        torch.Tensor
+            The resulting bitmaps per heliostat.
+            Shape is ``[number_of_active_heliostats, bitmap_resolution_e, bitmap_resolution_u]``.
+        torch.Tensor
+            Intercept factor, i.e., the fraction of rays hitting the target.
+            Shape is ``[number_of_active_heliostats]``.
+        """
         self._blocking_index_cache.clear()
         device = get_device(device=device)
-        assert torch.equal(
+        if not torch.equal(
             self.heliostat_group.active_heliostats_mask, active_heliostats_mask
-        ), "Some heliostats were not aligned and cannot be raytraced."
+        ):
+            raise ValueError(
+                "Some heliostats were not aligned and cannot be raytraced."
+            )
         number_of_active = int(active_heliostats_mask.sum())
         flux_distributions = torch.zeros(
             (
@@ -584,30 +699,70 @@ class HeliostatRayTracer:
         device: torch.device | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
-        Trace rays and accumulate flux directly per target area.
+        Perform heliostat ray tracing and accumulate the flux directly per target area.
 
-        Never materializes the ``[N_active, H, W]`` per-heliostat tensor; memory is
-        ``O(number_of_target_areas * H * W)`` plus one (checkpointed) batch.
-        Only heliostats sampled on this rank contribute, i.e. the result equals
-        ``get_bitmaps_per_target(trace_rays(...)[sampler_indices], ...)``.
+        Scatter the rays according to the distortions, calculate the intersections with the target planes,
+        and sample the resulting bitmaps on the target areas. In contrast to ``trace_rays()``, the bitmaps
+        are not stored per heliostat but summed up per target area batch by batch.
+        If occlusion is activated in the ``HeliostatRayTracer``, rays that are blocked or shaded by other heliostats
+        are filtered out.
 
+        Use this method instead of ``trace_rays()`` whenever only the total flux per target area is needed,
+        e.g., for aim point optimization or flux density evaluation. The per-heliostat tensor of shape
+        ``[number_of_active_heliostats, bitmap_resolution_e, bitmap_resolution_u]`` is never created, so the
+        memory required for the result scales with the number of target areas instead of the number of
+        heliostats. Only one batch of per-heliostat bitmaps is held in memory at a time.
+
+        Only heliostats sampled on this rank contribute to the flux. The result is equivalent to
+        ``get_bitmaps_per_target()`` applied to the output of ``trace_rays()`` restricted to the heliostats
+        of this rank. In a distributed setting, the results of all ranks have to be reduced afterwards.
+
+        Parameters
+        ----------
+        incident_ray_directions : torch.Tensor
+            The direction of the incident rays as seen from the heliostats.
+            Shape is ``[number_of_active_heliostats, 4]``.
+        active_heliostats_mask : torch.Tensor
+            A mask where 0 indicates a deactivated heliostat and 1 an activated one.
+            Shape is ``[number_of_heliostats]``.
+        target_area_indices : torch.Tensor
+            The indices of the target areas for each active heliostat. These indices also determine
+            to which target area the flux of each heliostat is added.
+            Shape is ``[number_of_active_heliostats]``.
+        ray_extinction_factor : float
+            Amount of global ray extinction, responsible for shading (default is 0.0 -> no extinction).
         shading_cache : dict[int, tuple[torch.Tensor, torch.Tensor]] | None
-            Cache of shading primitive candidates per batch, valid for ONE incident ray
-            direction. Filled on first use, reused afterwards. None -> traverse every call.
+            Cache of shading primitive candidates per batch, valid for one incident ray
+            direction only. Filled on first use, reused afterwards. If None primitives are traversed every
+            call, this requires more memory and time.
+        device : torch.device | None
+            The device on which to perform computations or load tensors and models (default is None).
+            If None, ``ARTIST`` will automatically select the most appropriate
+            device (CUDA or CPU) based on availability and OS.
+
+        Raises
+        ------
+        ValueError
+            If not all heliostats used for ray tracing have been aligned.
 
         Returns
         -------
         torch.Tensor
-            Flux per target area. Shape is ``[number_of_target_areas, bitmap_u, bitmap_e]``.
+            The summed flux per target area.
+            Shape is ``[number_of_target_areas, bitmap_resolution_e, bitmap_resolution_u]``.
         torch.Tensor
-            Intercept factor per active heliostat (zero for heliostats of other ranks).
+            Intercept factor per active heliostat, i.e., the fraction of rays hitting the target.
+            Heliostats that are not sampled on this rank have an intercept factor of zero.
             Shape is ``[number_of_active_heliostats]``.
         """
         self._blocking_index_cache.clear()
         device = get_device(device=device)
-        assert torch.equal(
+        if not torch.equal(
             self.heliostat_group.active_heliostats_mask, active_heliostats_mask
-        ), "Some heliostats were not aligned and cannot be raytraced."
+        ):
+            raise ValueError(
+                "Some heliostats were not aligned and cannot be raytraced."
+            )
 
         flux_per_target = torch.zeros(
             (
@@ -618,7 +773,12 @@ class HeliostatRayTracer:
             device=device,
         )
         intercept_factor = torch.zeros(int(active_heliostats_mask.sum()), device=device)
-        global_active_indices = torch.nonzero(active_heliostats_mask, as_tuple=True)[0]
+        global_active_indices = (
+            torch.arange(
+                active_heliostats_mask.numel(), device=device
+            ).repeat_interleave(active_heliostats_mask.long())
+            + self._group_offset
+        )
         target_area_indices_long = target_area_indices.long()
 
         self._shading_cache = shading_cache
