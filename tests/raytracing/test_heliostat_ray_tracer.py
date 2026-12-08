@@ -84,7 +84,7 @@ def test_trace_rays_unaligned_heliostats_error(
         "artist.raytracing.heliostat_ray_tracer.HeliostatRayTracer.trace_rays",
         wraps=HeliostatRayTracer.trace_rays,
     ) as mock_method:
-        with pytest.raises(AssertionError) as exc_info:
+        with pytest.raises(ValueError) as exc_info:
             mock_ray_tracer.trace_rays = MagicMock(wraps=HeliostatRayTracer.trace_rays)
             mock_ray_tracer.trace_rays(
                 self=mock_ray_tracer,
