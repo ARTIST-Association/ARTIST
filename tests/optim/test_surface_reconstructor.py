@@ -1,4 +1,5 @@
 import pathlib
+from typing import Any
 
 import h5py
 import pytest
@@ -120,11 +121,7 @@ def test_surface_reconstructor(
         ),
     ]
 
-    data: dict[
-        str,
-        CalibrationDataParser
-        | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-    ] = {
+    data: dict[str, Any] = {
         constants.data_parser: data_parser,
         constants.heliostat_data_mapping: heliostat_data_mapping,
         constants.validation_sample_fraction: 0.0,

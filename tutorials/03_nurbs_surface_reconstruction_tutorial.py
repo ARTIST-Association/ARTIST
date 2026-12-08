@@ -2,6 +2,7 @@
 
 import logging
 import pathlib
+from typing import Any
 
 import h5py
 import torch
@@ -34,7 +35,7 @@ def create_fluxes(
     heliostat_data_mapping: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
     resolution: torch.Tensor,
     align_method: str,
-) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[str]]:
+) -> tuple[list[torch.Tensor], list[torch.Tensor], list[torch.Tensor], list[list[str]]]:
     """
     Create data to plot the heliostat fluxes.
 
@@ -57,7 +58,7 @@ def create_fluxes(
         Bitmaps per heliostat.
     list[torch.Tensor]
         Measured flux bitmap.
-    list[str]
+    list[list[str]]
         Names of the heliostats.
     """
     cropped_bitmaps_all = []
@@ -366,10 +367,7 @@ optimization_configuration = {
 }
 
 # Create dict for the data parser and the heliostat_data_mapping.
-data: dict[
-    str,
-    CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-] = {
+data: dict[str, Any] = {
     constants.data_parser: PaintCalibrationDataParser(sample_limit=8),
     constants.heliostat_data_mapping: heliostat_data_mapping,
     constants.validation_sample_fraction: 0.2,
@@ -404,16 +402,14 @@ with setup_distributed_environment(
     resolution = torch.tensor([256, 256], device=device)
 
     # Visualize the surfaces and flux distributions from the initial heliostats.
-    bitmaps_before, bitmaps_before_uncropped, bitmaps_measured, heliostat_names = (
-        create_fluxes(
-            data_parser=PaintCalibrationDataParser(sample_limit=1),
-            heliostat_data_mapping=[
-                (heliostat[0], heliostat[1][-1:], heliostat[2][-1:])
-                for heliostat in heliostat_data_mapping
-            ],
-            resolution=resolution,
-            align_method="incident_ray",
-        )
+    bitmaps_before, bitmaps_before_uncropped, bitmaps_measured, _ = create_fluxes(
+        data_parser=PaintCalibrationDataParser(sample_limit=1),
+        heliostat_data_mapping=[
+            (heliostat[0], heliostat[1][-1:], heliostat[2][-1:])
+            for heliostat in heliostat_data_mapping
+        ],
+        resolution=resolution,
+        align_method="incident_ray",
     )
 
     # Create the surface reconstructor.

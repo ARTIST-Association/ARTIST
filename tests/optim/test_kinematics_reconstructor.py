@@ -1,4 +1,5 @@
 import pathlib
+from typing import Any
 
 import h5py
 import paint.util.paint_mappings as paint_mappings
@@ -159,11 +160,7 @@ def test_kinematics_reconstructor(
             in str(exc_info.value)
         )
     else:
-        data: dict[
-            str,
-            CalibrationDataParser
-            | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-        ] = {
+        data: dict[str, Any] = {
             constants.data_parser: data_parser,
             constants.heliostat_data_mapping: heliostat_data_mapping,
             constants.validation_sample_fraction: 0.0,

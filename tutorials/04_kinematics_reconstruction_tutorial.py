@@ -2,6 +2,7 @@
 
 import logging
 import pathlib
+from typing import Any
 
 import h5py
 import torch
@@ -34,7 +35,7 @@ def create_fluxes(
     heliostat_data_mapping: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
     resolution: torch.Tensor,
     align_method: str,
-) -> tuple[list[torch.Tensor], list[torch.Tensor], list[str]]:
+) -> tuple[list[torch.Tensor], list[torch.Tensor], list[list[str]]]:
     """
     Create data to plot the heliostat fluxes.
 
@@ -55,7 +56,7 @@ def create_fluxes(
         Bitmaps per heliostat.
     list[torch.Tensor]
         Measured flux bitmap.
-    list[str]
+    list[list[str]]
         Names of the heliostats.
     """
     bitmaps = []
@@ -116,7 +117,7 @@ def create_fluxes(
             )
 
             # Perform heliostat-based ray tracing.
-            bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+            bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions,
                 active_heliostats_mask=active_heliostats_mask,
                 target_area_indices=target_area_indices,
@@ -410,10 +411,7 @@ optimization_configuration: dict[str, dict[str, str | float | int]] = {
 }
 
 # Create dict for the data parser and the heliostat_data_mapping.
-data: dict[
-    str,
-    CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-] = {
+data: dict[str, Any] = {
     constants.data_parser: PaintCalibrationDataParser(sample_limit=20),
     constants.heliostat_data_mapping: heliostat_data_mapping,
     constants.validation_sample_fraction: 0.25,

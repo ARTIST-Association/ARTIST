@@ -193,6 +193,10 @@ class SolarTower:
             )
 
             if cylindrical.opening_angles[0] == 2 * math.pi:
+                if positions is None:
+                    raise ValueError(
+                        "Heliostat positions are required for cylinder target areas."
+                    )
                 cylinder_centers = cylindrical.centers[cylinder_indices, :3]
                 cylinder_axes = cylindrical.axes[cylinder_indices, :3]
                 to_heliostat = positions[~planar_mask, :3] - cylinder_centers

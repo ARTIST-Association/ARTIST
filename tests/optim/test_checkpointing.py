@@ -66,7 +66,7 @@ def _make_optimizer(ddp_setup, device, batch_size, checkpointing):
 
 def _flux_and_grads(opt, device):
     """One forward + backward exactly as in optimize(), returns flux and parameter grads."""
-    (params, scales, init_mp, masks, targets, incident, offsets) = (
+    (params, scales, init_mp, masks, targets, incident, _) = (
         opt._initialize_group_parameters(device)
     )
     with torch.no_grad():
@@ -77,7 +77,13 @@ def _flux_and_grads(opt, device):
     optimizer, _, _ = opt._setup_optimizer_scheduler_early_stopping(params)
     opt._shading_caches = {}
     opt._align_all_groups(optimizer, init_mp, scales, masks, device)
-    flux, _ = opt._trace_and_accumulate_flux(masks, targets, incident, offsets, device)
+    flux, _ = opt._trace_and_accumulate_flux(
+        optimizable_parameters_all_groups=params,
+        active_heliostats_masks_all_groups=masks,
+        target_area_indices_all_groups=targets,
+        incident_ray_directions_all_groups=incident,
+        device=device,
+    )
     weights = torch.linspace(0, 1, flux.numel(), device=device).view_as(flux)
     (flux * weights).square().sum().backward()
     return flux.detach(), [p.grad.detach().clone() for p in params]

@@ -295,7 +295,7 @@ def create_deflectometry_fluxes(
                     batch_size=100,
                     random_seed=ddp_setup["heliostat_group_rank"],
                 )
-                bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+                bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                     incident_ray_directions=incident_ray_directions.detach(),
                     active_heliostats_mask=active_heliostats_mask.detach(),
                     target_area_indices=target_area_indices.detach(),
@@ -480,7 +480,7 @@ def kinematics_evaluation(
                 batch_size=50,
                 random_seed=ddp_setup["heliostat_group_rank"],
             )
-            bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+            bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions.detach(),
                 active_heliostats_mask=active_heliostats_mask.detach(),
                 target_area_indices=target_area_indices.detach(),
@@ -584,7 +584,7 @@ def surface_evaluation(
                 batch_size=100,
                 random_seed=ddp_setup["heliostat_group_rank"],
             )
-            bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+            bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions.detach(),
                 active_heliostats_mask=active_heliostats_mask.detach(),
                 target_area_indices=target_area_indices.detach(),
@@ -718,7 +718,7 @@ def aim_point_plots(
                 bitmap_resolution=bitmap_resolution,
                 dni=dni,
             )
-            bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+            bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions,
                 active_heliostats_mask=active_heliostats_mask,
                 target_area_indices=target_area_indices,
@@ -902,7 +902,6 @@ def full_field_optimizations(
         kinematics_reconstruction_final_loss_per_heliostat: list[
             list[dict[str, list[float] | dict[str, torch.Tensor]]]
         ] = []
-        loss_history_kinematics: list[torch.Tensor] = []
         if not rotation_deviations_path_ideal_surface.exists():
             scenario_kinematics_ideal_surfaces.set_number_of_rays(
                 number_of_rays=kinematics_config["number_of_rays"]
@@ -921,12 +920,11 @@ def full_field_optimizations(
                 optimization_configuration=optimization_configuration_kinematics,
                 reconstruction_method=constants.kinematics_reconstruction_alignment,
             )
-            (
-                kinematics_reconstruction_final_loss_per_heliostat,
-                loss_history_kinematics,
-            ) = kinematics_reconstructor.reconstruct_kinematics(
-                loss_definition=AngleLoss(),
-                device=device,
+            kinematics_reconstruction_final_loss_per_heliostat = (
+                kinematics_reconstructor.reconstruct_kinematics(
+                    loss_definition=AngleLoss(),
+                    device=device,
+                )
             )
             optimization_configuration_kinematics[constants.optimization][
                 constants.max_epoch
@@ -946,14 +944,13 @@ def full_field_optimizations(
                 optimization_configuration=optimization_configuration_kinematics,
                 reconstruction_method=constants.kinematics_reconstruction_raytracing,
             )
-            (
-                kinematics_reconstruction_final_loss_per_heliostat,
-                loss_history_kinematics,
-            ) = kinematics_reconstructor.reconstruct_kinematics(
-                loss_definition=FocalSpotLoss(
-                    scenario=scenario_kinematics_ideal_surfaces
-                ),
-                device=device,
+            kinematics_reconstruction_final_loss_per_heliostat = (
+                kinematics_reconstructor.reconstruct_kinematics(
+                    loss_definition=FocalSpotLoss(
+                        scenario=scenario_kinematics_ideal_surfaces
+                    ),
+                    device=device,
+                )
             )
             if ddp_setup["is_distributed"]:
                 torch.distributed.barrier()
@@ -999,7 +996,6 @@ def full_field_optimizations(
         results_dict["kinematics_reconstruction_with_ideal_surfaces"] = {
             "flux_plot_data_before": kinematics_data_plot_before,
             "flux_plot_data_after": kinematics_data_plot_after,
-            "loss_history": loss_history_kinematics,
             "loss": kinematics_reconstruction_final_loss_per_heliostat,
             "aim_point_plot": aim_point_data_kinematic_reconstruction,
         }
@@ -1062,7 +1058,6 @@ def full_field_optimizations(
             },
         }
         surface_reconstruction_final_loss_per_heliostat = []
-        loss_history_surface = []
         if not control_points_path.exists():
             scenario_surface.set_number_of_rays(
                 number_of_rays=surface_config["number_of_rays"]
@@ -1086,16 +1081,11 @@ def full_field_optimizations(
                     optimization_configuration=optimization_configuration_surface,
                     dni=baseline_dni,
                     number_of_surface_points=number_of_surface_points_per_facet,
-                    device=device,
-                    # plot_results=True
                 )
-                losses_surfaces, loss_history_surface_part = (
-                    surface_reconstructor.reconstruct_surfaces(
-                        loss_definition=KLDivergenceLoss(), device=device
-                    )
+                losses_surfaces = surface_reconstructor.reconstruct_surfaces(
+                    loss_definition=KLDivergenceLoss(), device=device
                 )
                 surface_reconstruction_final_loss_per_heliostat.append(losses_surfaces)
-                loss_history_surface.append(loss_history_surface_part)
                 if ddp_setup["is_distributed"]:
                     torch.distributed.barrier()
 
@@ -1138,7 +1128,6 @@ def full_field_optimizations(
         results_dict["surface_reconstruction"] = {
             "flux_plot_data_before": surface_data_plot_before,
             "flux_plot_data_after": surface_data_plot_after,
-            "loss_history": loss_history_surface,
             "loss": surface_reconstruction_final_loss_per_heliostat,
             "aim_point_plot": aim_point_data_surface_reconstruction,
         }
@@ -1166,7 +1155,6 @@ def full_field_optimizations(
             device=device,
         )
         kinematics_reconstruction_final_loss_per_heliostat = []
-        loss_history_kinematics = []
         if not rotation_deviations_path.exists():
             scenario_kinematics.set_number_of_rays(
                 number_of_rays=kinematics_config["number_of_rays"]
@@ -1185,12 +1173,11 @@ def full_field_optimizations(
                 optimization_configuration=optimization_configuration_kinematics,
                 reconstruction_method=constants.kinematics_reconstruction_alignment,
             )
-            (
-                kinematics_reconstruction_final_loss_per_heliostat,
-                loss_history_kinematics,
-            ) = kinematics_reconstructor.reconstruct_kinematics(
-                loss_definition=AngleLoss(),
-                device=device,
+            kinematics_reconstruction_final_loss_per_heliostat = (
+                kinematics_reconstructor.reconstruct_kinematics(
+                    loss_definition=AngleLoss(),
+                    device=device,
+                )
             )
             optimization_configuration_kinematics[constants.optimization][
                 constants.max_epoch
@@ -1210,12 +1197,11 @@ def full_field_optimizations(
                 optimization_configuration=optimization_configuration_kinematics,
                 reconstruction_method=constants.kinematics_reconstruction_raytracing,
             )
-            (
-                kinematics_reconstruction_final_loss_per_heliostat,
-                loss_history_kinematics,
-            ) = kinematics_reconstructor.reconstruct_kinematics(
-                loss_definition=FocalSpotLoss(scenario=scenario_kinematics),
-                device=device,
+            (kinematics_reconstruction_final_loss_per_heliostat,) = (
+                kinematics_reconstructor.reconstruct_kinematics(
+                    loss_definition=FocalSpotLoss(scenario=scenario_kinematics),
+                    device=device,
+                )
             )
             if ddp_setup["is_distributed"]:
                 torch.distributed.barrier()
@@ -1258,7 +1244,6 @@ def full_field_optimizations(
         results_dict["kinematics_reconstruction_with_reconstructed_surfaces"] = {
             "flux_plot_data_before": kinematics_data_plot_before,
             "flux_plot_data_after": kinematics_data_plot_after,
-            "loss_history": loss_history_kinematics,
             "loss": kinematics_reconstruction_final_loss_per_heliostat,
             "aim_point_plot": aim_point_data_combined_reconstruction,
         }
@@ -1329,14 +1314,14 @@ def full_field_optimizations(
                 constants.cooldown: int(aim_point_config[constants.cooldown]),
             },
             constants.constraints: {
-                constants.rho_flux_integral: float(
-                    aim_point_config[constants.rho_flux_integral]
+                constants.energy_tolerance: float(
+                    aim_point_config[constants.energy_tolerance]
+                ),
+                constants.intercepted_loss_weight: float(
+                    aim_point_config[constants.intercepted_loss_weight]
                 ),
                 constants.rho_local_flux: float(
                     aim_point_config[constants.rho_local_flux]
-                ),
-                constants.rho_intercept: float(
-                    aim_point_config[constants.rho_intercept]
                 ),
                 constants.max_flux_density: float(
                     aim_point_config[constants.max_flux_density]
@@ -1356,10 +1341,8 @@ def full_field_optimizations(
             bitmap_resolution=bitmap_resolution,
             device=device,
         )
-        aimpoint_optimization_final_loss, loss_history_aim_points, _, _, _ = (
-            aim_point_optimizer.optimize(
-                loss_definition=KLDivergenceLoss(), device=device
-            )
+        aimpoint_optimization_final_loss, _ = aim_point_optimizer.optimize(
+            loss_definition=KLDivergenceLoss(), device=device
         )
         aim_point_data_after = aim_point_plots(
             scenario=scenario_aim_points,
@@ -1381,7 +1364,6 @@ def full_field_optimizations(
             "aim_point_plot": torch.stack(
                 (aim_points_data_before, aim_point_data_after)
             ),
-            "loss_history": loss_history_aim_points,
             "loss": aimpoint_optimization_final_loss,
         }
 

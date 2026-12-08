@@ -41,7 +41,7 @@ class KinematicsReconstructor:
         heliostat-group-to-ranks mapping.
     scenario : Scenario
         The scenario.
-    data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+    data : dict[str, Any]
         The data parser and the mapping of heliostat name and calibration data.
     optimizer_dict : dict[str, Any]
         The parameters for the optimization.
@@ -72,11 +72,7 @@ class KinematicsReconstructor:
         self,
         ddp_setup: DdpSetup,
         scenario: Scenario,
-        data: dict[
-            str,
-            CalibrationDataParser
-            | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-        ],
+        data: dict[str, Any],
         optimization_configuration: dict[str, Any],
         dni: float | None = None,
         reconstruction_method: str = constants.kinematics_reconstruction_raytracing,
@@ -92,7 +88,7 @@ class KinematicsReconstructor:
             heliostat-group-to-ranks mapping.
         scenario : Scenario
             The scenario.
-        data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+        data : dict[str, Any]
             The data parser and the mapping of heliostat name and calibration data.
         optimization_configuration : dict[str, Any]
             Parameters for the optimizer, learning rate scheduler, regularizers, and early stopping.
@@ -135,9 +131,7 @@ class KinematicsReconstructor:
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[
-        torch.Tensor, list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-    ]:
+    ) -> torch.Tensor:
         """
         Reconstruct the kinematic parameters.
 
@@ -155,30 +149,23 @@ class KinematicsReconstructor:
         torch.Tensor
             The final loss of the kinematics reconstruction for each heliostat in each group.
             Shape is ``[total_number_of_heliostats_in_scenario]``.
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-            Loss histories over epochs grouped by rank.
-            Outer list: one entry per rank.
-            Inner list: one entry per heliostat group processed on that rank.
-            Each group entry is a dict with key ``"total_loss"`` mapping to a list
-            of per-epoch scalar loss values.
-            In non-distributed mode, this is a single-rank container: ``[local_group_histories]``.
         """
         device = get_device(device=device)
 
         if self.reconstruction_method == constants.kinematics_reconstruction_raytracing:
-            loss, loss_history = self._reconstruct_kinematics_flux_driven(
+            loss = self._reconstruct_kinematics_flux_driven(
                 loss_definition=loss_definition,
                 device=device,
             )
         elif (
             self.reconstruction_method == constants.kinematics_reconstruction_alignment
         ):
-            loss, loss_history = self._reconstruct_kinematics_alignment_driven(
+            loss = self._reconstruct_kinematics_alignment_driven(
                 loss_definition=loss_definition,
                 device=device,
             )
 
-        return loss, loss_history
+        return loss
 
     def _validate(
         self,
@@ -595,7 +582,7 @@ class KinematicsReconstructor:
     def _synchronize_reconstruction_across_ranks(
         self,
         final_loss_per_heliostat: torch.Tensor,
-    ) -> list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]:
+    ) -> None:
         """
         Synchronize the reconstruction results across all distributed ranks.
 
@@ -633,9 +620,7 @@ class KinematicsReconstructor:
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[
-        torch.Tensor, list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-    ]:
+    ) -> torch.Tensor:
         """
         Reconstruct the kinematics parameters using alignment and geometry data.
 
@@ -656,13 +641,6 @@ class KinematicsReconstructor:
         torch.Tensor
             The final loss of the kinematics reconstruction for each heliostat in each group.
             Shape is ``[total_number_of_heliostats_in_scenario]``.
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-            Loss histories over epochs grouped by rank.
-            Outer list: one entry per rank.
-            Inner list: one entry per heliostat group processed on that rank.
-            Each group entry is a dict with key ``"total_loss"`` mapping to a list
-            of per-epoch scalar loss values.
-            In non-distributed mode, this is a single-rank container: ``[local_group_histories]``.
         """
         device = get_device(device=device)
         rank = self.ddp_setup["rank"]
@@ -821,9 +799,7 @@ class KinematicsReconstructor:
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[
-        torch.Tensor, list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-    ]:
+    ) -> torch.Tensor:
         """
         Reconstruct the kinematics parameters using ray tracing and comparing fluxes.
 
@@ -844,13 +820,6 @@ class KinematicsReconstructor:
         torch.Tensor
             The final loss of the kinematics reconstruction for each heliostat in each group.
             Shape is ``[total_number_of_heliostats_in_scenario]``.
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-            Loss histories over epochs grouped by rank.
-            Outer list: one entry per rank.
-            Inner list: one entry per heliostat group processed on that rank.
-            Each group entry is a dict with key ``"total_loss"`` mapping to a list
-            of per-epoch scalar loss values.
-            In non-distributed mode, this is a single-rank container: ``[local_group_histories]``.
         """
         device = get_device(device=device)
         rank = self.ddp_setup["rank"]
@@ -1011,4 +980,4 @@ class KinematicsReconstructor:
                 heliostat_group.kinematics.rotation_deviation_parameters.detach()
             )
 
-        return final_loss_per_heliostat.detach(), None
+        return final_loss_per_heliostat.detach()

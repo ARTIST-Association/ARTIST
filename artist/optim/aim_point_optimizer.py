@@ -159,7 +159,6 @@ class AimPointOptimizer:
         list[torch.Tensor],
         list[torch.Tensor],
         list[torch.Tensor],
-        torch.Tensor,
     ]:
         """
         Pre-align all heliostat groups and set up their reparameterized motor positions.
@@ -187,8 +186,6 @@ class AimPointOptimizer:
             The target area indices per group.
         list[torch.Tensor]
             The incident ray directions per group.
-        torch.Tensor
-            Offsets mapping group-local heliostat indices to global-flat index positions.
         """
         optimizable_parameters_all_groups: list[torch.nn.Parameter] = []
         scales_all_groups: list[torch.Tensor] = []
@@ -197,16 +194,6 @@ class AimPointOptimizer:
         active_heliostats_masks_all_groups: list[torch.Tensor] = []
         target_area_indices_all_groups: list[torch.Tensor] = []
         incident_ray_directions_all_groups: list[torch.Tensor] = []
-
-        # Map group-local heliostat indices to global-flat index positions.
-        group_offsets = torch.cat(
-            [
-                torch.tensor([0], device=device),
-                self.scenario.heliostat_field.number_of_heliostats_per_group.cumsum(0)[
-                    :-1
-                ],
-            ]
-        )
 
         # Per-group pre-alignment.
         for group_index, group in enumerate(
@@ -380,7 +367,6 @@ class AimPointOptimizer:
             active_heliostats_masks_all_groups,
             target_area_indices_all_groups,
             incident_ray_directions_all_groups,
-            group_offsets,
         )
 
     def _setup_optimizer_scheduler_early_stopping(
@@ -535,6 +521,7 @@ class AimPointOptimizer:
 
     def _trace_and_accumulate_flux(
         self,
+        optimizable_parameters_all_groups: list[torch.nn.Parameter],
         active_heliostats_masks_all_groups: list[torch.Tensor],
         target_area_indices_all_groups: list[torch.Tensor],
         incident_ray_directions_all_groups: list[torch.Tensor],
@@ -545,6 +532,8 @@ class AimPointOptimizer:
 
         Parameters
         ----------
+        optimizable_parameters_all_groups : list[torch.nn.Parameter]
+            The optimizable reparameterized motor position parameters per group.
         active_heliostats_masks_all_groups : list[torch.Tensor]
             The active heliostats masks per group.
         target_area_indices_all_groups : list[torch.Tensor]
@@ -616,7 +605,9 @@ class AimPointOptimizer:
 
         # Keep the graph connected when one rank has 0 heliostats.
         if not total_flux.requires_grad:
-            total_flux = total_flux + 0.0 * sum(p.sum() for p in self._current_params)
+            total_flux = total_flux + 0.0 * sum(
+                p.sum() for p in optimizable_parameters_all_groups
+            )
         if self.ddp_setup["is_distributed"]:
             total_flux = torch.distributed.nn.functional.all_reduce(
                 total_flux,
@@ -820,7 +811,6 @@ class AimPointOptimizer:
             active_heliostats_masks_all_groups,
             target_area_indices_all_groups,
             incident_ray_directions_all_groups,
-            group_offsets,
         ) = self._initialize_group_parameters(device=device)
 
         optimizer, scheduler, early_stopper = (
@@ -868,6 +858,7 @@ class AimPointOptimizer:
 
             # Trace rays and accumulate fluxes.
             total_flux, intercept_factor = self._trace_and_accumulate_flux(
+                optimizable_parameters_all_groups=optimizable_parameters_all_groups,
                 active_heliostats_masks_all_groups=active_heliostats_masks_all_groups,
                 target_area_indices_all_groups=target_area_indices_all_groups,
                 incident_ray_directions_all_groups=incident_ray_directions_all_groups,
@@ -911,9 +902,6 @@ class AimPointOptimizer:
             )
 
             loss = flux_loss + power_penalty + local_flux_constraint
-
-            # if epoch % 5 == 0:
-            #     loss_history.append([flux_loss, power_penalty, local_flux_constraint, total_flux.sum(), intercept_factor, self.scenario.heliostat_field.heliostat_groups[0].kinematics.active_motor_positions.detach()])
 
             loss.backward()
             self._synchronize_distributed_gradients(optimizer=optimizer)

@@ -45,7 +45,7 @@ class SurfaceReconstructor:
         and heliostat-group-to-ranks mapping.
     scenario : Scenario
         The scenario.
-    data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+    data : dict[str, Any]
         The data parser and the mapping of heliostat name and calibration data.
     optimizer_dict : dict[str, Any]
         The parameters for the optimization.
@@ -87,11 +87,7 @@ class SurfaceReconstructor:
         self,
         ddp_setup: DdpSetup,
         scenario: Scenario,
-        data: dict[
-            str,
-            CalibrationDataParser
-            | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
-        ],
+        data: dict[str, Any],
         optimization_configuration: dict[str, Any],
         dni: float | None = None,
         number_of_surface_points: torch.Tensor = torch.tensor([50, 50]),
@@ -108,7 +104,7 @@ class SurfaceReconstructor:
             and heliostat-group-to-ranks mapping.
         scenario : Scenario
             The scenario.
-        data : dict[str, CalibrationDataParser | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]]]
+        data : dict[str, Any]
             The data parser and the mapping of heliostat name and calibration data.
         optimization_configuration : dict[str, Any]
             The parameters for the optimizer, learning rate scheduler, early stopping, and constraints.
