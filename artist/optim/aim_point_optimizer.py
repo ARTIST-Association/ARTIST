@@ -1,6 +1,6 @@
 import logging
 import pathlib
-from typing import Any
+from typing import Any, cast
 
 from matplotlib import pyplot as plt
 from matplotlib.ticker import FuncFormatter
@@ -8,6 +8,8 @@ import torch
 from torch.optim.lr_scheduler import LRScheduler
 
 from artist.field.heliostat_group import HeliostatGroup
+from artist.field.tower_target_areas_cylindrical import TowerTargetAreasCylindrical
+from artist.field.tower_target_areas_planar import TowerTargetAreasPlanar
 from artist.optim import training
 from artist.optim.loss import Loss
 from artist.raytracing.heliostat_ray_tracer import HeliostatRayTracer
@@ -54,6 +56,9 @@ class AimPointOptimizer:
     bitmap_resolution : torch.Tensor
         Resolution of all bitmaps during reconstruction.
         Shape is ``[2]``.
+    bitmap_margin : int
+        Number of extra pixels extending the original bitmap (default is 0).
+        The original pixels are shifted by this margin, so the target area lies within the inner part of the bitmap.
     epsilon : float
         A small value to avoid division by zero.
 
@@ -74,6 +79,7 @@ class AimPointOptimizer:
         dni: float,
         initial_aim_points: torch.Tensor | None = None,
         bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
+        bitmap_margin: int = 0,
         epsilon: float = 1e-12,
         device: torch.device | None = None,
     ) -> None:
@@ -102,6 +108,12 @@ class AimPointOptimizer:
         bitmap_resolution : torch.Tensor
             Resolution of all bitmaps during optimization (default is ``torch.tensor([256,256])``).
             Shape is ``[2]``.
+        bitmap_margin : int
+            Number of extra pixels extending the original bitmap (default is 0).
+            The original pixels are shifted by this margin, so the target area lies within the 
+            inner part of the bitmap. This is needed, so that flux leaving the target is 
+            penalized by the flux loss. The power and flux density constraints only consider
+            the flux on the target itself.
         epsilon : float
             A small value to avoid division by zero (default is 1e-12).
         device : torch.device | None
@@ -123,7 +135,9 @@ class AimPointOptimizer:
         self.constraint_dict = optimization_configuration[constants.constraints]
         self.incident_ray_direction = incident_ray_direction
         self.target_area_index = target_area_index
-        self.ground_truth = ground_truth
+        self.bitmap_margin = bitmap_margin
+        # Pad a ground truth distribution with zeros, so that it matches the bitmaps including the margin.
+        self.ground_truth = torch.nn.functional.pad(ground_truth, [bitmap_margin] * 4)
         self.dni = dni
         self.bitmap_resolution = bitmap_resolution.to(device)
         self.epsilon = epsilon
@@ -221,9 +235,10 @@ class AimPointOptimizer:
 
             if self.initial_aim_points is None or self.initial_aim_points.shape[0] != group.number_of_heliostats:
                 initial_aim_points = (
-                    self.scenario.solar_tower.get_centers_of_target_areas(
-                        target_area_indices=target_area_indices,
+                    self.get_initial_aim_points(
+                        target_area_index=self.target_area_index,
                         positions=group.positions,
+                        center_fraction=0.3,
                         device=device,
                     )
                 )
@@ -255,12 +270,28 @@ class AimPointOptimizer:
             lower_margin = initial_motor_positions - motor_positions_minimum
             upper_margin = motor_positions_maximum - initial_motor_positions
 
-            scales_all_groups.append(
-                torch.minimum(
-                    torch.minimum(lower_margin, upper_margin),
-                    torch.tensor(400.0, device=device),
-                ).clamp(min=1.0)
-            )
+            increments = group.kinematics.actuators.non_optimizable_parameters[:, indices.actuator_increment]
+            pivot_radii = group.kinematics.actuators.non_optimizable_parameters[:, indices.actuator_pivot_radius]
+            
+            solar_tower = self.scenario.solar_tower
+            target_area = solar_tower.index_to_target_area[self.target_area_index][0]
+            planar = (self.target_area_index < solar_tower.number_of_target_areas_per_type[indices.planar_target_areas])
+            if planar:
+                target_area = cast(TowerTargetAreasPlanar, target_area)
+                target_extent = target_area.dimensions[self.target_area_index, indices.target_dimensions_height]
+            else:
+                target_area = cast(TowerTargetAreasCylindrical, target_area)
+                target_area_index = self.target_area_index - solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
+                target_extent = 2 * target_area.radii[target_area_index] * torch.sin(torch.clamp(target_area.opening_angles[target_area_index], max=torch.pi) / 2)
+
+            rad_per_step = 1.0 / (increments * pivot_radii)
+            distance = torch.norm(group.positions[:, :3] - initial_aim_points[:, :3], dim=-1)
+            spot_radius = distance * self.scenario.light_sources.light_source_list[0].distribution_parameters[constants.light_source_covariance]
+            max_shift = 0.5 * target_extent + 0.5 * spot_radius[:, None]
+            step_limit = max_shift / (2.0 * distance[:, None] * rad_per_step)
+            scale = torch.minimum(torch.minimum(lower_margin, upper_margin), step_limit).clamp(min=1.0)
+
+            scales_all_groups.append(scale)
 
             optimizable_parameters_all_groups.append(
                 torch.nn.Parameter(
@@ -467,8 +498,10 @@ class AimPointOptimizer:
 
         total_flux = torch.zeros(
             (
-                int(self.bitmap_resolution[indices.unbatched_bitmap_u]),
-                int(self.bitmap_resolution[indices.unbatched_bitmap_e]),
+                int(self.bitmap_resolution[indices.unbatched_bitmap_u])
+                + 2 * self.bitmap_margin,
+                int(self.bitmap_resolution[indices.unbatched_bitmap_e])
+                + 2 * self.bitmap_margin,
             ),
             device=device,
         )
@@ -490,6 +523,7 @@ class AimPointOptimizer:
                 random_seed=self.ddp_setup["heliostat_group_rank"],
                 bitmap_resolution=self.bitmap_resolution,
                 dni=self.dni,
+                bitmap_margin=self.bitmap_margin,
                 use_checkpointing=self.optimizer_dict.get(
                     "gradient_checkpointing", True
                 ),
@@ -786,12 +820,18 @@ class AimPointOptimizer:
                 group_offsets=group_offsets,
                 device=device,
             )
+            # Flux on the target itself, without the margin.
+            margin = self.bitmap_margin
+            flux_on_target = total_flux[
+                margin : total_flux.shape[0] - margin,
+                margin : total_flux.shape[1] - margin,
+            ]
 
             # Penalty on the loss of intercepted power relative to the first epoch.
             if flux_reference is None:
-                flux_reference = total_flux.sum().detach()
+                flux_reference = flux_on_target.sum().detach()
             power_penalty = self._compute_power_penalty(
-                total_flux=total_flux,
+                total_flux=flux_on_target,
                 flux_integral_reference=flux_reference,
                 weight_power=weight_power,
                 energy_tolerance=energy_tolerance,
@@ -800,7 +840,7 @@ class AimPointOptimizer:
             # Augmented-Lagrangian constraint: no pixel may exceed the maximum allowable flux density.
             local_flux_constraint, local_flux_violation = (
                 self._compute_local_flux_constraint(
-                    total_flux=total_flux,
+                    total_flux=flux_on_target,
                     lambda_local_flux=lambda_local_flux,
                     rho_local_flux=rho_local_flux,
                 )
@@ -842,8 +882,8 @@ class AimPointOptimizer:
                     f"Epoch: {epoch}, Loss: {loss.item():.5e}, LR: {optimizer.param_groups[indices.optimizer_param_group_0]['lr']}"
                 )
 
-            # if epoch % 3 == 0:
-            #     flux = total_flux / self.pixel_area
+            # if epoch % 2 == 0:
+            #     flux = flux_on_target / self.pixel_area
 
             #     fig, ax = plt.subplots()
             #     im = ax.imshow(
@@ -871,7 +911,7 @@ class AimPointOptimizer:
             #     )
 
             #     fig.tight_layout()
-            #     fig.savefig(f"opt_.png", dpi=100, bbox_inches="tight")
+            #     fig.savefig(f"opt_try.png", dpi=100, bbox_inches="tight")
             #     plt.close(fig)
 
             # Early stopping when loss did not improve for a predefined number of epochs.
@@ -892,3 +932,100 @@ class AimPointOptimizer:
             torch.distributed.barrier()
         
         return loss.detach().cpu(), intercept_factor, loss_history
+
+    def get_initial_aim_points(
+        self,
+        target_area_index: int,
+        positions: torch.Tensor,
+        center_fraction: float = 0.3,
+        offset_fraction: float = 0.25,
+        device: torch.device | None = None,
+    ) -> torch.Tensor:
+        """
+        Get initial aim points distributed over three horizontal levels on the target areas.
+
+        For planar target areas this returns three different aim points. For cylinders and cylinder
+        sections it returns aim points on three horizontal lines on the target area.  
+        Heliostats are distributed into three groups. Heliostats furthest away from the target
+        aim at the center level. The remaining heliostats alternate between the upper and lower aim 
+        level. The field is distributed into sectors to assure equal distributions in asymmetric fields.
+        
+        Parameters
+        ----------
+        target_area_index : int
+            Index of the target area used in the optimization.
+        positions : torch.Tensor
+            Heliostat positions.
+            Shape is ``[number_of_active_heliostats, 4]``.
+        center_fraction : float
+            Fraction of heliostats aiming at the center line (default is 0.3).
+        offset_fraction : float
+            Offset of the upper and lower line from the center as a fraction of the
+            target area height (default is 0.25).
+        device : torch.device | None
+            The device on which to perform computations or load tensors and models (default is None).
+            If None, ``ARTIST`` will automatically select the most appropriate
+            device (CUDA or CPU) based on availability and OS.
+
+        Returns
+        -------
+        torch.Tensor
+            Initial aim points.
+            Shape is ``[number_of_active_heliostats, 4]``.
+        """
+        device = get_device(device=device)
+        solar_tower = self.scenario.solar_tower
+
+        target_area_indices = torch.full((positions.shape[0],), target_area_index, device=device)
+        aim_points = solar_tower.get_centers_of_target_areas(
+            target_area_indices=target_area_indices, positions=positions, device=device
+        )
+
+        local_target_up_axis = torch.zeros(4, device=device)
+        target_height = torch.zeros(1, device=device)
+        
+        target_area = solar_tower.index_to_target_area[target_area_index][0]
+        planar = (target_area_index < solar_tower.number_of_target_areas_per_type[indices.planar_target_areas])
+        if planar:
+            target_area = cast(TowerTargetAreasPlanar, target_area)
+            local_target_up_axis = torch.tensor([0.0, 0.0, 1.0, 0.0], device=device)
+            target_height = target_area.dimensions[target_area_index, indices.target_dimensions_height]
+
+        else:
+            target_area = cast(TowerTargetAreasCylindrical, target_area)
+            target_area_index -= solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
+            local_target_up_axis = target_area.axes[target_area_index, :3]
+            target_height = target_area.heights[target_area_index]
+
+        # Horizontal distances relative to the farthest heliostat per azimuth sector, so that
+        # sparse sectors also contribute to the center line.
+        number_of_sectors = 16
+        to_heliostat = positions[:, :2] - aim_points[:, :2]
+        distances = to_heliostat.norm(dim=-1)
+        azimuths = torch.atan2(to_heliostat[:, 0], to_heliostat[:, 1])
+        sectors = (
+            ((azimuths + torch.pi) / (2 * torch.pi) * number_of_sectors)
+            .long()
+            .clamp(max=number_of_sectors - 1)
+        )
+        sector_max = torch.zeros(number_of_sectors, device=device).scatter_reduce(
+            0, sectors, distances, reduce="amax"
+        )
+        relative_distances = distances / sector_max[sectors].clamp_min(1e-12)
+
+        # Farthest heliostats aim at the center.
+        threshold = torch.quantile(relative_distances, 1.0 - center_fraction)
+        center_band = relative_distances >= threshold
+
+        # Closer heliostats alternate between upper and lower level.
+        signs = torch.where(
+            torch.arange(target_area_indices.shape[0], device=device) % 2 == 0,
+            1.0,
+            -1.0,
+        )
+        signs[center_band] = 0.0
+
+        aim_points[:, :3] += (signs * offset_fraction * target_height)[
+            :, None
+        ] * local_target_up_axis
+        return aim_points

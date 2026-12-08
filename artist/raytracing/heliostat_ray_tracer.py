@@ -49,8 +49,10 @@ class HeliostatRayTracer:
     distortions_loader : DataLoader
         The dataloader that loads the distortions.
     bitmap_resolution : torch.Tensor
-        The resolution of the bitmap in both directions.
+        The resolution of the bitmap in both directions, including the margin.
         Shape is ``[2]``.
+    bitmap_margin : int
+        Number of pixels traced beyond the bounds of the target.
     heliostat_primitives_corners : torch.Tensor
         The heliostat primitive corners.
         Shape is ``[number_of_heliostats, 4, 4]``.
@@ -103,6 +105,7 @@ class HeliostatRayTracer:
         ),
         dni: float | None = None,
         use_checkpointing: bool = False,
+        bitmap_margin: int = 0,
         device: torch.device | None = None,
     ) -> None:
         """
@@ -133,6 +136,8 @@ class HeliostatRayTracer:
         bitmap_resolution : torch.Tensor
             The resolution of the bitmap in both directions. (default is torch.tensor([256,256])).
             Shape is ``[2]``.
+        bitmap_margin : int
+            Number of pixels traced beyond the bounds of the target.
         dni : float | None
             Direct normal irradiance in W/m^2 (default is None -> ray magnitude = 1.0).
         device : torch.device | None
@@ -188,7 +193,9 @@ class HeliostatRayTracer:
             sampler=self.distortions_sampler,
         )
 
-        self.bitmap_resolution = bitmap_resolution
+        # The bitmap resolution includes the margin, the target itself covers the inner part.
+        self.bitmap_margin = bitmap_margin
+        self.bitmap_resolution = bitmap_resolution + 2 * bitmap_margin
 
         if self.occlusion_active:
             # Compute the heliostat primitives.
@@ -378,7 +385,8 @@ class HeliostatRayTracer:
                 ],  # type: ignore[arg-type]
                 target_area_indices=batch_target_area_indices,
                 active_mask=planar_active_mask,
-                bitmap_resolution=self.bitmap_resolution,
+                bitmap_resolution=self.bitmap_resolution - 2 * self.bitmap_margin,
+                bitmap_margin=self.bitmap_margin,
                 device=device,
             )
 
@@ -396,7 +404,8 @@ class HeliostatRayTracer:
                 ],  # type: ignore[arg-type]
                 target_area_indices=batch_target_area_indices - number_of_planar,
                 active_mask=cylindrical_active_mask,
-                bitmap_resolution=self.bitmap_resolution,
+                bitmap_resolution=self.bitmap_resolution - 2 * self.bitmap_margin,
+                bitmap_margin=self.bitmap_margin,
                 device=device,
             )
 
@@ -520,8 +529,12 @@ class HeliostatRayTracer:
             device=device,
         )
 
+        # Only flux on the target itself counts as intercepted, not flux in the margin.
+        margin = self.bitmap_margin
         with torch.no_grad():
-            intercept_factors = bitmaps.sum(dim=(1, 2)) / (
+            intercept_factors = bitmaps[
+                :, margin : bitmaps.shape[1] - margin, margin : bitmaps.shape[2] - margin
+            ].sum(dim=(1, 2)) / (
                 rays.ray_magnitudes * optical_loss_factor
             ).sum(dim=(1, 2)).clamp_min(1e-12)
 

@@ -48,6 +48,7 @@ def line_plane_intersections(
     target_area_indices: torch.Tensor,
     active_mask: torch.Tensor,
     bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
+    bitmap_margin: int = 0,
     device: torch.device | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """
@@ -68,6 +69,9 @@ def line_plane_intersections(
         Shape is ``[number_of_active_heliostats]``.
     bitmap_resolution : torch.Tensor | None
         Bitmap resolution (default is ``torch.tensor([256,256])``).
+    bitmap_margin : int
+        Number of extra pixels extending the original bitmap (default is 0).
+        The original pixels are shifted by this margin, so the target area lies within the inner part of the bitmap.
     device : torch.device | None
         The device on which to perform computations or load tensors and models (default is None).
         If None, ``ARTIST`` will automatically select the most appropriate
@@ -166,12 +170,22 @@ def line_plane_intersections(
     # Filter out rays that are out of bounds of the target plane dimensions. Previously an infinite plane was considered.
     # Also filter out rays that hit the backside of the target or rays that are parallel to the target.
     valid_mask = (
-        (0 <= bitmap_intersections_e)
-        & (bitmap_intersections_e <= bitmap_resolution[indices.unbatched_bitmap_e] - 1)
-        & (0 <= bitmap_intersections_u)
-        & (bitmap_intersections_u <= bitmap_resolution[indices.unbatched_bitmap_u] - 1)
+        (-bitmap_margin <= bitmap_intersections_e)
+        & (
+            bitmap_intersections_e
+            <= bitmap_resolution[indices.unbatched_bitmap_e] - 1 + bitmap_margin
+        )
+        & (-bitmap_margin <= bitmap_intersections_u)
+        & (
+            bitmap_intersections_u
+            <= bitmap_resolution[indices.unbatched_bitmap_u] - 1 + bitmap_margin
+        )
         & front_facing_mask
     )
+
+    # Shift the pixels by the margin, so that the target area lies within the inner part of the bitmap.
+    bitmap_intersections_e = bitmap_intersections_e + bitmap_margin
+    bitmap_intersections_u = bitmap_intersections_u + bitmap_margin
 
     bitmap_intersections_e = bitmap_intersections_e * valid_mask
     bitmap_intersections_u = bitmap_intersections_u * valid_mask
@@ -183,7 +197,7 @@ def line_plane_intersections(
     # This means that we look at the backside of the flux images. This corresponds to a flip of left and right,
     # i.e., subtracting the intersections from the total E-resolution to flip left and right.
     bitmap_intersections_e = (
-        bitmap_resolution[indices.unbatched_bitmap_e] - 1
+        bitmap_resolution[indices.unbatched_bitmap_e] - 1 + 2 * bitmap_margin
     ) - bitmap_intersections_e
 
     return (
@@ -201,6 +215,7 @@ def line_cylinder_intersections(
     target_area_indices: torch.Tensor,
     active_mask: torch.Tensor,
     bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
+    bitmap_margin: int = 0,
     device: torch.device | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """
@@ -240,6 +255,9 @@ def line_cylinder_intersections(
         Shape is ``[number_of_active_heliostats]``.
     bitmap_resolution : torch.Tensor
         Bitmap resolution (default is ``torch.tensor([256,256])``).
+    bitmap_margin : int
+        Number of extra pixels extending the original bitmap (default is 0).
+        The original pixels are shifted by this margin, so the target area lies within the inner part of the bitmap.
     device : torch.device | None
         The device on which to perform computations or load tensors and models (default is None).
         If None, ``ARTIST`` will automatically select the most appropriate
@@ -378,23 +396,46 @@ def line_cylinder_intersections(
     z = z + heights.view(-1, 1, 1) / 2
     # Initially angles are defined 0° towards positive east axis. We shift them so that the opening is [0, opening_angle],
     # centered on the direction the normal vector points towards, and wrap them into [0, 2*pi).
+    relative_angles = torch.atan2(y, x) - torch.atan2(
+        cylinder_normals[:, indices.cylinder_local_y].view(-1, 1, 1),
+        cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
+    )
     angles = torch.remainder(
-        torch.atan2(y, x) - torch.atan2(
-            cylinder_normals[:, indices.cylinder_local_y].view(-1, 1, 1),
-            cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
-        ) + opening_angles.view(-1, 1, 1) / 2,
+        relative_angles + opening_angles.view(-1, 1, 1) / 2,
         2 * torch.pi
     )
     is_full_cylinder = opening_angles.view(-1, 1, 1) >= (2 * torch.pi - 1e-5)
+
+    # Margin in physical units (one pixel spans height / (resolution - 1) and opening_angle / (resolution - 1)).
+    margin_height = (
+        bitmap_margin * heights.view(-1, 1, 1) / (bitmap_resolution[indices.unbatched_bitmap_u] - 1)
+    )
+    margin_angle = (
+        bitmap_margin * opening_angles.view(-1, 1, 1) / (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
+    )
+
+    if bitmap_margin > 0:
+        # Cylinder sectors with a margin need different handling.
+        # Angles are measured from the sector center in (-pi, pi]. Rays slightly
+        # outside of the sector get small negative angles instead of angles close to 2 * pi.
+        angles = torch.where(
+            is_full_cylinder,
+            angles,
+            torch.remainder(relative_angles + torch.pi, 2 * torch.pi)
+            - torch.pi
+            + opening_angles.view(-1, 1, 1) / 2,
+        )
+
+    # A full cylinder has no angle edges, so the margin only applies to the height.
     angle_valid = torch.where(
         is_full_cylinder,
         torch.ones_like(angles, dtype=torch.bool),
-        angles <= opening_angles.view(-1, 1, 1),
+        (angles >= -margin_angle) & (angles <= opening_angles.view(-1, 1, 1) + margin_angle),
     )
 
     intersections_on_target = (
-        (z >= 0)
-        & (z <= heights.view(-1, 1, 1))
+        (z >= -margin_height)
+        & (z <= heights.view(-1, 1, 1) + margin_height)
         & angle_valid
     )
 
@@ -406,6 +447,10 @@ def line_cylinder_intersections(
         / opening_angles.view(-1, 1, 1)
         * (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
     )
+
+    # Shift the pixel coordinates by the margin, so that the target lies in the inner part of the bitmap.
+    bitmap_intersections_e = bitmap_intersections_e + bitmap_margin
+    bitmap_intersections_u = bitmap_intersections_u + bitmap_margin
 
     # Filter out rays that are out of bounds of the target dimensions. Previously, an infinite plane was considered.
     valid = intersections_on_target & valid_distances
