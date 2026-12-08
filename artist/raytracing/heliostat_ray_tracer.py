@@ -7,7 +7,6 @@ from torch.utils.checkpoint import checkpoint
 from torch.utils.data import DataLoader
 
 from artist.field.heliostat_group import HeliostatGroup
-from artist.geometry import transforms
 from artist.raytracing import blocking, geometry
 from artist.raytracing.sampling import DistortionsDataset, RestrictedDistributedSampler
 from artist.scene.rays import Rays
@@ -62,15 +61,6 @@ class HeliostatRayTracer:
     heliostat_primitives_normals : torch.Tensor
         The heliostat primitives normals.
         Shape is ``[number_of_heliostats, 4]``.
-    tower_primitives_corners : torch.Tensor
-        The tower primitive corners.
-        Shape is ``[1, 4, 4]``.
-    tower_primitives_spans : torch.Tensor
-        The tower primitive spans in u and v direction.
-        Shape is ``[1, 2, 4]``.
-    tower_primitives_normals : torch.Tensor
-        The tower primitives normals.
-        Shape is ``[1, 4]``.
     ray_magnitude : float
         Magnitude of each single ray.
 
@@ -227,12 +217,6 @@ class HeliostatRayTracer:
                 device=device,
             )
 
-            (
-                self.tower_primitives_corners,
-                self.tower_primitives_spans,
-                self.tower_primitives_normals,
-            ) = blocking.create_tower_occlusion_primitives(device=device)
-
         if dni is not None:
             # Calculate surface area per heliostat.
             heliostat_surface_area = (
@@ -363,7 +347,6 @@ class HeliostatRayTracer:
         number_of_heliostats = batch_indices.numel()
         number_of_rays = self.light_source.number_of_rays
         number_of_points = self.heliostat_group.surface_points.shape[1]
-        number_of_rays_per_heliostat = number_of_rays * number_of_points
         shape = (number_of_heliostats, number_of_rays, number_of_points)
 
         intersection_distances_target = torch.zeros(shape, device=device)
@@ -463,37 +446,31 @@ class HeliostatRayTracer:
                     epsilon=1e-12,
                     softness=1000.0,
                 )
+            shading_corners = self.heliostat_primitives_corners[
+                filtered_shading_primitive_indices
+            ]
+            shading_spans = self.heliostat_primitives_spans[
+                filtered_shading_primitive_indices
+            ]
+            shading_normals = self.heliostat_primitives_normals[
+                filtered_shading_primitive_indices
+            ]
+            tower_occlusion = self.scenario.solar_tower.tower_occlusion
+            if tower_occlusion is not None:
+                shading_corners = torch.cat([shading_corners, tower_occlusion.corners])
+                shading_spans = torch.cat([shading_spans, tower_occlusion.spans])
+                shading_normals = torch.cat([shading_normals, tower_occlusion.normals])
 
-            shaded = blocking.soft_ray_occlusion_mask(
-                ray_origins=surface_points,
-                ray_directions=ray_direction_sun,
-                primitives_corners=torch.cat(
-                    [
-                        self.heliostat_primitives_corners[
-                            filtered_shading_primitive_indices
-                        ],
-                        self.tower_primitives_corners,
-                    ]
-                ),
-                primitives_spans=torch.cat(
-                    [
-                        self.heliostat_primitives_spans[
-                            filtered_shading_primitive_indices
-                        ],
-                        self.tower_primitives_spans,
-                    ]
-                ),
-                primitives_normals=torch.cat(
-                    [
-                        self.heliostat_primitives_normals[
-                            filtered_shading_primitive_indices
-                        ],
-                        self.tower_primitives_normals,
-                    ]
-                ),
-                epsilon=1e-12,
-                softness=1000.0,
-            )
+            if shading_corners.shape[0] > 0:
+                shaded = blocking.soft_ray_occlusion_mask(
+                    ray_origins=surface_points,
+                    ray_directions=ray_direction_sun,
+                    primitives_corners=shading_corners,
+                    primitives_spans=shading_spans,
+                    primitives_normals=shading_normals,
+                    epsilon=1e-12,
+                    softness=1000.0,
+                )
 
         cosine_factor = (
             (incident[:, None, :3] * surface_normals[..., :3])
@@ -511,7 +488,9 @@ class HeliostatRayTracer:
         )
 
         optical_loss_factor = (
-            self.heliostat_group.mirror_reflectivity * atmospheric_attenuation * cosine_factor
+            self.heliostat_group.mirror_reflectivity
+            * atmospheric_attenuation
+            * cosine_factor
         )
 
         intensities = (
@@ -533,10 +512,12 @@ class HeliostatRayTracer:
         margin = self.bitmap_margin
         with torch.no_grad():
             intercept_factors = bitmaps[
-                :, margin : bitmaps.shape[1] - margin, margin : bitmaps.shape[2] - margin
-            ].sum(dim=(1, 2)) / (
-                rays.ray_magnitudes * optical_loss_factor
-            ).sum(dim=(1, 2)).clamp_min(1e-12)
+                :,
+                margin : bitmaps.shape[1] - margin,
+                margin : bitmaps.shape[2] - margin,
+            ].sum(dim=(1, 2)) / (rays.ray_magnitudes * optical_loss_factor).sum(
+                dim=(1, 2)
+            ).clamp_min(1e-12)
 
         return bitmaps, intercept_factors
 
@@ -703,33 +684,45 @@ class HeliostatRayTracer:
                 ]
             )
             if sun_variance <= 0:
-                raise ValueError("A mirror roughness requires a sun distribution with a positive covariance.")
+                raise ValueError(
+                    "A mirror roughness requires a sun distribution with a positive covariance."
+                )
             roughness_variance = (self.heliostat_group.mirror_roughness * 1e-3) ** 2
-            distortion_scale = ((sun_variance + roughness_variance) / sun_variance) ** 0.5
+            distortion_scale = (
+                (sun_variance + roughness_variance) / sun_variance
+            ) ** 0.5
             distortion_u = distortion_u * distortion_scale
             distortion_e = distortion_e * distortion_scale
 
         ray_directions = original_ray_direction[:, None, :, :3]
         up = torch.tensor([0.0, 0.0, 1.0], device=device).expand_as(ray_directions)
         east = torch.tensor([1.0, 0.0, 0.0], device=device).expand_as(ray_directions)
-        
+
         # Orthonormal basis perpendicular to each ray.
         # East axis as fallback for (nearly) vertical rays.
         t1 = torch.linalg.cross(up, ray_directions, dim=-1)
-        t1 = torch.where(t1.norm(dim=-1, keepdim=True) < 1e-6, torch.linalg.cross(east, ray_directions, dim=-1), t1)
+        t1 = torch.where(
+            t1.norm(dim=-1, keepdim=True) < 1e-6,
+            torch.linalg.cross(east, ray_directions, dim=-1),
+            t1,
+        )
         t1 = torch.nn.functional.normalize(t1, dim=-1)
         t2 = torch.linalg.cross(t1, ray_directions, dim=-1)
 
         scattered = torch.nn.functional.normalize(
-            ray_directions + torch.tan(distortion_u)[..., None] * t1 + torch.tan(distortion_e)[..., None] * t2, dim=-1
+            ray_directions
+            + torch.tan(distortion_u)[..., None] * t1
+            + torch.tan(distortion_e)[..., None] * t2,
+            dim=-1,
         )
         scattered = torch.cat([scattered, torch.zeros_like(scattered[..., :1])], dim=-1)
 
         return Rays(
             ray_directions=scattered,
-            ray_magnitudes=torch.full(scattered.shape[:-1], self.ray_magnitude, device=device),
+            ray_magnitudes=torch.full(
+                scattered.shape[:-1], self.ray_magnitude, device=device
+            ),
         )
-
 
     def get_bitmaps_per_target(
         self,

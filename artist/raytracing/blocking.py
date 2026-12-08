@@ -90,45 +90,6 @@ def create_heliostat_occlusion_primitives(
     return corners, spans, plane_normals
 
 
-def create_tower_occlusion_primitives(
-    device: torch.device | None = None,
-):
-    """_summary_
-    TODO we need the tower data :( then this method will be removed.
-    """
-    device = get_device(device=device)
-
-    # Lower east.
-    corner_1 = torch.tensor([-4.0, 0.0, -5.0, 1.0], device=device)
-    # Lower west.
-    corner_2 = torch.tensor([4.0, 0.0, -5.0, 1.0], device=device)
-    # Upper west.
-    corner_3 = torch.tensor([4.0, 0.0, 60.0, 1.0], device=device)
-    # Upper east.
-    corner_4 = torch.tensor([-4.0, 0.0, 60.0, 1.0], device=device)
-
-    corners = torch.stack(
-        [corner_1, corner_2, corner_3, corner_4],
-        dim=0,
-    )[None, :]
-
-    spans = torch.zeros((1, 2, 4), device=device)
-    spans[:, 0] = corners[:, 1] - corners[:, 0]
-    spans[:, 1] = corners[:, 3] - corners[:, 0]
-
-    plane_normals = torch.cat(
-        [
-            torch.nn.functional.normalize(
-                torch.cross(spans[:, 1, :3], spans[:, 0, :3], dim=-1), dim=-1
-            ),
-            torch.zeros((1, 1), device=device),
-        ],
-        dim=-1,
-    )
-
-    return corners, spans, plane_normals
-
-
 def soft_ray_occlusion_mask(
     ray_origins: torch.Tensor,
     ray_directions: torch.Tensor,
@@ -213,7 +174,7 @@ def soft_ray_occlusion_mask(
     directions = ray_directions[..., :3][:, :, :, None, :]
 
     num_primitives = primitives_corners.shape[0]
-    optical_depth = None
+    optical_depth = torch.zeros((), device=ray_origins.device)
 
     for start in range(0, num_primitives, primitive_batch_size):
         end = min(start + primitive_batch_size, num_primitives)
@@ -266,12 +227,7 @@ def soft_ray_occlusion_mask(
         sigma = (inside_u * inside_v * in_front).clamp(0.0, 1.0)
 
         # Reduce the primitive dimension immediately.
-        batch_optical_depth = sigma.sum(dim=-1)
-
-        if optical_depth is None:
-            optical_depth = batch_optical_depth
-        else:
-            optical_depth = optical_depth + batch_optical_depth
+        optical_depth = optical_depth + sigma.sum(dim=-1)
 
     optical_depth = alpha * optical_depth
 

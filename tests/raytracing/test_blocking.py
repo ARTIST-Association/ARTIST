@@ -5,9 +5,33 @@ import pytest
 import torch
 
 from artist import ARTIST_ROOT
+from artist.field.tower_occlusion import TowerOcclusion
 from artist.geometry import transforms
 from artist.raytracing import HeliostatRayTracer, blocking
 from artist.scenario import Scenario
+
+
+def create_tower_occlusion(device: torch.device) -> TowerOcclusion:
+    """
+    Create a single rectangular tower occlusion primitive.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Returns
+    -------
+    TowerOcclusion
+        The tower occlusion.
+    """
+    return TowerOcclusion.from_rectangle(
+        centers=torch.tensor([[0.0, 0.0, 0.0, 1.0]], device=device),
+        widths=torch.tensor([8.0], device=device),
+        bottoms=torch.tensor([-5.0], device=device),
+        tops=torch.tensor([60.0], device=device),
+        normals=torch.tensor([[0.0, 1.0, 0.0, 0.0]], device=device),
+    )
 
 
 @pytest.fixture
@@ -270,6 +294,7 @@ def test_blocking_integration(device: torch.device) -> None:
             device=device,
         )
         scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
+        scenario.solar_tower.tower_occlusion = create_tower_occlusion(device=device)
 
     incident_ray_direction = torch.nn.functional.normalize(
         torch.tensor([1.0, 1.0, 0.0, 0.0], device=device), dim=-1
@@ -363,6 +388,7 @@ def test_ray_extinction(device: torch.device) -> None:
             device=device,
         )
         scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
+        scenario.solar_tower.tower_occlusion = create_tower_occlusion(device=device)
 
     heliostat_group = scenario.heliostat_field.heliostat_groups[0]
 
@@ -440,6 +466,7 @@ def test_ray_extinction(device: torch.device) -> None:
         atol=5e-1,
         rtol=5e-1,
     )
+
 
 def test_soft_ray_occlusion_mask_primitive_batches(device: torch.device) -> None:
     """
