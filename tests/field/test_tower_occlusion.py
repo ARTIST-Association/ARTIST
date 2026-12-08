@@ -2,7 +2,11 @@ from unittest import mock
 
 import torch
 
-from artist.field import TowerOcclusion, TowerTargetAreasPlanar
+from artist.field import (
+    TowerOcclusion,
+    TowerTargetAreasCylindrical,
+    TowerTargetAreasPlanar,
+)
 
 
 def test_from_rectangle(device: torch.device) -> None:
@@ -99,4 +103,54 @@ def test_from_target_areas(device: torch.device) -> None:
     )
     torch.testing.assert_close(
         tower_occlusion.corners[4:, :, 2].amax(), torch.tensor(21.0, device=device)
+    )
+
+
+def test_from_target_areas_cylinder(device: torch.device) -> None:
+    """
+    Test the creation of a box-shaped tower inside a cylindrical target area, skipping empty target area groups.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    empty_planar_target_areas = mock.MagicMock(spec=TowerTargetAreasPlanar)
+    empty_planar_target_areas.number_of_target_areas = 0
+
+    cylindrical_target_areas = mock.MagicMock(spec=TowerTargetAreasCylindrical)
+    cylindrical_target_areas.number_of_target_areas = 1
+    cylindrical_target_areas.centers = torch.tensor(
+        [[10.0, 0.0, 40.0, 1.0]], device=device
+    )
+    cylindrical_target_areas.normals = torch.tensor(
+        [[0.0, 1.0, 0.0, 0.0]], device=device
+    )
+    cylindrical_target_areas.radii = torch.tensor([2.0], device=device)
+    cylindrical_target_areas.heights = torch.tensor([4.0], device=device)
+
+    tower_occlusion = TowerOcclusion.from_target_areas(
+        target_areas=[empty_planar_target_areas, cylindrical_target_areas]
+    )
+
+    half_side = 2.0 / 2**0.5
+    expected_front_face = torch.tensor(
+        [
+            [10.0 - half_side, half_side, 0.0, 1.0],
+            [10.0 + half_side, half_side, 0.0, 1.0],
+            [10.0 + half_side, half_side, 42.0, 1.0],
+            [10.0 - half_side, half_side, 42.0, 1.0],
+        ],
+        device=device,
+    )
+
+    assert tower_occlusion.corners.shape == (4, 4, 4)
+    torch.testing.assert_close(tower_occlusion.corners[0], expected_front_face)
+    torch.testing.assert_close(
+        tower_occlusion.corners[1, :, 1], torch.full((4,), -half_side, device=device)
     )
