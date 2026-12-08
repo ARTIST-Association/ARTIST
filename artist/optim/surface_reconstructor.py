@@ -4,7 +4,6 @@ from functools import partial
 from typing import Any, cast
 
 import torch
-from matplotlib import pyplot as plt
 from torch.optim.lr_scheduler import LRScheduler
 
 from artist.field.heliostat_group import HeliostatGroup
@@ -13,7 +12,7 @@ from artist.io.calibration_parser import CalibrationDataParser
 from artist.nurbs.surfaces import NURBSSurfaces
 from artist.nurbs.utils import create_nurbs_evaluation_grid
 from artist.optim import training
-from artist.optim.loss import Loss, reduce_loss_per_sample
+from artist.optim.loss import KLDivergenceLoss, Loss, reduce_loss_per_sample
 from artist.optim.regularizers import IdealSurfaceRegularizer, SmoothnessRegularizer
 from artist.raytracing.heliostat_ray_tracer import HeliostatRayTracer
 from artist.scenario.scenario import Scenario
@@ -157,7 +156,7 @@ class SurfaceReconstructor:
         data_split: training.TrainTestSplit,
         evaluation_points: torch.Tensor,
         device: torch.device | None = None,
-    ) -> dict[str, torch.Tensor]:
+    ) -> torch.Tensor:
         """
         Validate the surface reconstruction for a specified heliostat group on the test data.
 
@@ -186,8 +185,8 @@ class SurfaceReconstructor:
 
         Returns
         -------
-        dict[str, torch.Tensor]
-            Test losses per sample.
+        torch.Tensor
+            Validation losses per sample.
         """
         device = get_device(device=device)
 
@@ -263,7 +262,8 @@ class SurfaceReconstructor:
             ray_tracer.distortions_sampler.rank_indices, device=device
         )
 
-        loss_pixel_per_sample = self.validation_loss_pixel(
+        loss_definition = KLDivergenceLoss()
+        kl_div_per_sample = loss_definition(
             prediction=cropped_flux_distributions,
             ground_truth=data_split.flux_measured_test[indices_for_local_rank],
             reduction_dimensions=(
@@ -271,33 +271,14 @@ class SurfaceReconstructor:
                 2,
             ),
         )
-        loss_kl_div_per_sample = self.validation_loss_kl_div(
-            prediction=cropped_flux_distributions,
-            ground_truth=data_split.flux_measured_test[indices_for_local_rank],
-            reduction_dimensions=(
-                1,
-                2,
-            ),
-        )
 
-        test_loss_pixel = reduce_loss_per_sample(
-            loss_per_sample=loss_pixel_per_sample,
-            number_of_samples_per_heliostat=data_split.number_of_test_samples,
-            reduction=partial(torch.mean, dim=-1),
-        )
-        test_loss_kl_div = reduce_loss_per_sample(
-            loss_per_sample=loss_kl_div_per_sample,
+        validation_loss = reduce_loss_per_sample(
+            loss_per_sample=kl_div_per_sample,
             number_of_samples_per_heliostat=data_split.number_of_test_samples,
             reduction=partial(torch.mean, dim=-1),
         )
 
-        log.info(
-            "pixel mean: %.5f, kl-div mean: %.5f",
-            torch.mean(test_loss_pixel).item(),
-            torch.mean(test_loss_kl_div).item(),
-        )
-
-        return cropped_flux_distributions, test_loss_kl_div
+        return validation_loss
 
     def _initialize_reconstruction_bookkeeping(
         self, device: torch.device
@@ -599,7 +580,7 @@ class SurfaceReconstructor:
         rho_flux_integral: float,
         energy_tolerance: float,
         data_split: training.TrainTestSplit,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the Augmented-Lagrangian flux integral constraint.
 
@@ -626,8 +607,6 @@ class SurfaceReconstructor:
         torch.Tensor
             The flux integral constraint per heliostat.
         torch.Tensor
-            The relative differences of the flux integrals per sample.
-        torch.Tensor
             The clamped flux constraint per heliostat.
         """
         flux_integrals_relative_differences = (
@@ -650,7 +629,6 @@ class SurfaceReconstructor:
         )
         return (
             flux_integrals_constraint,
-            flux_integrals_relative_differences,
             flux_constraint_per_heliostat,
         )
 
@@ -888,10 +866,6 @@ class SurfaceReconstructor:
                 ],
             }
 
-            print(
-                f"samples: {self.data[constants.data_parser].sample_limit}, batch: {i}"
-            )
-
             # Process only groups assigned to this rank.
             for heliostat_group_index in self.ddp_setup[
                 constants.groups_to_ranks_mapping
@@ -1022,7 +996,6 @@ class SurfaceReconstructor:
                             ).detach()
                         (
                             flux_integrals_constraint,
-                            flux_integrals_relative_differences,
                             flux_constraint_per_heliostat,
                         ) = self._compute_flux_integral_constraint(
                             cropped_flux_predictions=cropped_flux_predictions,
@@ -1090,68 +1063,19 @@ class SurfaceReconstructor:
                             log.info(
                                 f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}, LR: {optimizer.param_groups[0]['lr']}",
                             )
-                            # print(
-                            #     f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}, LR: {optimizer.param_groups[0]['lr']}",
-                            # )
 
-                        #     with torch.no_grad():
-                        #         test_fluxes, test_loss = self._validate(
-                        #             heliostat_group=heliostat_group,
-                        #             data_split=data_split,
-                        #             evaluation_points=evaluation_points,
-                        #             device=device,
-                        #         )
+                            with torch.no_grad():
+                                validation_loss = self._validate(
+                                    heliostat_group=heliostat_group,
+                                    data_split=data_split,
+                                    evaluation_points=evaluation_points,
+                                    device=device,
+                                )
 
                         # Early stopping when loss did not improve for a predefined number of epochs.
                         if stop:
                             log.info(f"Early stopping at epoch {epoch}.")
                             break
-
-                        # if epoch == 0:
-                        #     save_dir = pathlib.Path(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/surface_data/{self.case}/reconstruction"
-                        #     )
-                        #     os.makedirs(save_dir, exist_ok=True)
-                        #     results = {
-                        #         "control_points": torch.zeros_like(
-                        #             heliostat_group.nurbs_control_points.detach().cpu()
-                        #         ),
-                        #         "training_loss": [],
-                        #         "target_area_indices": [],
-                        #     }
-                        #     for e in range(
-                        #         0, self.optimizer_dict[constants.max_epoch] + 1, 50
-                        #     ):
-                        #         file_path = (
-                        #             save_dir
-                        #             / f"results_{e}_{data_split.number_of_train_samples}.pt"
-                        #         )
-                        #         if not file_path.exists():
-                        #             torch.save(results, file_path)
-
-                        # if epoch % 50 == 0:
-                        #     results = torch.load(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/surface_data/{self.case}/reconstruction/results_{epoch}_{data_split.number_of_train_samples}.pt"
-                        #     )
-                        #     results["control_points"][active_heliostats_mask != 0] = (
-                        #         heliostat_group.nurbs_control_points[
-                        #             active_heliostats_mask != 0
-                        #         ]
-                        #         .detach()
-                        #         .cpu()
-                        #     )
-                        #     results["training_loss"].append(
-                        #         flux_loss_per_sample.detach().cpu().tolist()
-                        #     )
-                        #     results["target_area_indices"].append(
-                        #         data_split.target_area_indices_train.detach()
-                        #         .cpu()
-                        #         .tolist()
-                        #     )
-                        #     torch.save(
-                        #         results,
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/surface_data/{self.case}/reconstruction/results_{epoch}_{data_split.number_of_train_samples}.pt",
-                        #     )
 
                         epoch += 1
 

@@ -1,7 +1,7 @@
 import logging
 import pathlib
 from functools import partial
-from typing import Any, Callable, cast
+from typing import Any, cast
 
 import torch
 from torch.optim.lr_scheduler import LRScheduler
@@ -186,9 +186,8 @@ class KinematicsReconstructor:
         self,
         heliostat_group: HeliostatGroup,
         data_split: training.TrainTestSplit,
-        reduction: Callable[..., Any],
         device: torch.device | None = None,
-    ) -> dict[str, torch.Tensor]:
+    ) -> torch.Tensor:
         """
         Validate the kinematic reconstruction for a specified heliostat group on the test data.
 
@@ -198,55 +197,12 @@ class KinematicsReconstructor:
             Heliostat group to validate.
         data_split : training.TrainTestSplit
             Train/test split containing all test tensors and metadata.
-        reduction : Callable[..., Any]
-            Reduction function applied across the sample dimension for each heliostat.
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ARTIST will automatically select the most appropriate
             device (CUDA or CPU) based on availability and OS.
         """
         device = get_device(device=device)
-
-        heliostat_group.activate_heliostats(
-            active_heliostats_mask=data_split.active_heliostats_mask_test,
-            device=device,
-        )
-
-        heliostat_group.align_surfaces_with_motor_positions(
-            motor_positions=data_split.motor_positions_test,
-            active_heliostats_mask=data_split.active_heliostats_mask_test,
-            device=device,
-        )
-
-        ray_tracer = HeliostatRayTracer(
-            scenario=self.scenario,
-            heliostat_group=heliostat_group,
-            occlusion_active=False,
-            batch_size=self.optimizer_dict[constants.batch_size],
-            dni=self.dni,
-            bitmap_resolution=self.bitmap_resolution,
-            device=device,
-        )
-
-        flux_prediction, _ = ray_tracer.trace_rays(
-            incident_ray_directions=data_split.incident_ray_directions_test,
-            active_heliostats_mask=data_split.active_heliostats_mask_test,
-            target_area_indices=data_split.target_area_indices_test,
-            device=device,
-        )
-
-        indices_for_local_rank = torch.tensor(
-            ray_tracer.distortions_sampler.rank_indices, device=device
-        )
-
-        loss_focal_spot_per_sample = self.validation_loss_focal_spot(
-            prediction=flux_prediction,
-            ground_truth=data_split.flux_measured_test[indices_for_local_rank],
-            target_area_indices=data_split.target_area_indices_test[
-                indices_for_local_rank
-            ],
-            device=device,
-        )
 
         heliostat_group.activate_heliostats(
             active_heliostats_mask=data_split.active_heliostats_mask_test,
@@ -266,31 +222,20 @@ class KinematicsReconstructor:
             active_heliostats_mask=data_split.active_heliostats_mask_test,
             device=device,
         )
+
         loss_definition = AngleLoss()
         angle_loss_normal = loss_definition(
             prediction=normals_predicted,
             ground_truth=normals_measured,
         )
 
-        test_loss_focal_spot = reduce_loss_per_sample(
-            loss_per_sample=loss_focal_spot_per_sample,
-            number_of_samples_per_heliostat=data_split.number_of_test_samples,
-            reduction=reduction,
-        )
-        test_loss_tracking = reduce_loss_per_sample(
+        validation_loss = reduce_loss_per_sample(
             loss_per_sample=angle_loss_normal,
             number_of_samples_per_heliostat=data_split.number_of_test_samples,
-            reduction=reduction,
+            reduction=partial(torch.mean, dim=-1),
         )
 
-        print(
-            f"validation loss focal spot: {torch.mean(test_loss_focal_spot).item():.5f} meters",
-        )
-        print(
-            f"validation tracking errors: {(torch.mean(test_loss_tracking).item() * 1000.0):.5f} mrad",
-        )
-
-        return loss_focal_spot_per_sample, flux_prediction
+        return validation_loss
 
     def _initialize_reconstruction_bookkeeping(
         self, device: torch.device
@@ -841,64 +786,18 @@ class KinematicsReconstructor:
                                 f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, LR: {optimizer.param_groups[0]['lr']}",
                             )
 
-                            # with torch.no_grad():
-                            #     test_loss, flux_test = self._validate(
-                            #         heliostat_group=heliostat_group,
-                            #         data_split=data_split,
-                            #         reduction=partial(torch.mean, dim=-1),
-                            #         device=device,
-                            #     )
+                            with torch.no_grad():
+                                validation_loss = self._validate(
+                                    heliostat_group=heliostat_group,
+                                    data_split=data_split,
+                                    reduction=partial(torch.mean, dim=-1),
+                                    device=device,
+                                )
 
                         # Early stopping when loss did not improve for a predefined number of epochs.
                         if stop:
                             log.info(f"Early stopping at epoch {epoch}.")
                             break
-
-                        # if epoch == 0:
-                        #     save_dir = pathlib.Path(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction"
-                        #     )
-                        #     os.makedirs(save_dir, exist_ok=True)
-                        #     results = {
-                        #         "deviation_params": torch.zeros_like(
-                        #             heliostat_group.kinematics.rotation_deviation_parameters.detach().cpu()
-                        #         ),
-                        #         "training_loss": [],
-                        #         "target_area_indices": [],
-                        #     }
-                        #     for e in range(
-                        #         0, self.optimizer_dict[constants.max_epoch] + 1, 200
-                        #     ):
-                        #         file_path = (
-                        #             save_dir
-                        #             / f"results_alignment_{e}_{data_split.number_of_train_samples}.pt"
-                        #         )
-                        #         if not file_path.exists():
-                        #             torch.save(results, file_path)
-
-                        # if epoch % 200 == 0:
-                        #     results = torch.load(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction/results_alignment_{epoch}_{data_split.number_of_train_samples}.pt"
-                        #     )
-                        #     results["deviation_params"][active_heliostats_mask != 0] = (
-                        #         heliostat_group.kinematics.rotation_deviation_parameters[
-                        #             active_heliostats_mask != 0
-                        #         ]
-                        #         .detach()
-                        #         .cpu()
-                        #     )
-                        #     results["training_loss"].append(
-                        #         loss_per_sample.detach().cpu().tolist()
-                        #     )
-                        #     results["target_area_indices"].append(
-                        #         data_split.target_area_indices_train.detach()
-                        #         .cpu()
-                        #         .tolist()
-                        #     )
-                        #     torch.save(
-                        #         results,
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction/results_alignment_{epoch}_{data_split.number_of_train_samples}.pt",
-                        #     )
 
                         epoch += 1
 
@@ -1075,64 +974,18 @@ class KinematicsReconstructor:
                                 f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, LR: {optimizer.param_groups[0]['lr']}",
                             )
 
-                            # with torch.no_grad():
-                            #     test_loss, flux_test = self._validate(
-                            #         heliostat_group=heliostat_group,
-                            #         data_split=data_split,
-                            #         reduction=partial(torch.mean, dim=1),
-                            #         device=device,
-                            #     )
+                            with torch.no_grad():
+                                validation_loss = self._validate(
+                                    heliostat_group=heliostat_group,
+                                    data_split=data_split,
+                                    reduction=partial(torch.mean, dim=1),
+                                    device=device,
+                                )
 
                         # Early stopping when loss did not improve for a predefined number of epochs.
                         if stop:
                             log.info(f"Early stopping at epoch {epoch}.")
                             break
-
-                        # if epoch == 0:
-                        #     save_dir = pathlib.Path(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction"
-                        #     )
-                        #     os.makedirs(save_dir, exist_ok=True)
-                        #     results = {
-                        #         "deviation_params": torch.zeros_like(
-                        #             heliostat_group.kinematics.rotation_deviation_parameters.detach().cpu()
-                        #         ),
-                        #         "training_loss": [],
-                        #         "target_area_indices": [],
-                        #     }
-                        #     for e in range(
-                        #         0, self.optimizer_dict[constants.max_epoch] + 1, 100
-                        #     ):
-                        #         file_path = (
-                        #             save_dir
-                        #             / f"results_flux_{e}_{data_split.number_of_train_samples}.pt"
-                        #         )
-                        #         if not file_path.exists():
-                        #             torch.save(results, file_path)
-
-                        # if epoch % 100 == 0:
-                        #     results = torch.load(
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction/results_flux_{epoch}_{data_split.number_of_train_samples}.pt"
-                        #     )
-                        #     results["deviation_params"][active_heliostats_mask != 0] = (
-                        #         heliostat_group.kinematics.rotation_deviation_parameters[
-                        #             active_heliostats_mask != 0
-                        #         ]
-                        #         .detach()
-                        #         .cpu()
-                        #     )
-                        #     results["training_loss"].append(
-                        #         loss_per_sample.detach().cpu().tolist()
-                        #     )
-                        #     results["target_area_indices"].append(
-                        #         data_split.target_area_indices_train.detach()
-                        #         .cpu()
-                        #         .tolist()
-                        #     )
-                        #     torch.save(
-                        #         results,
-                        #         f"/workVERLEIHNIX/mb/ARTIST/dissertation/kinematics_data/{self.case}/reconstruction/results_flux_{epoch}_{data_split.number_of_train_samples}.pt",
-                        #     )
 
                         epoch += 1
 

@@ -1,12 +1,10 @@
 import logging
-import pathlib
 from typing import Any, cast
 
-from matplotlib import pyplot as plt
-from matplotlib.ticker import FuncFormatter
 import torch
 from torch.optim.lr_scheduler import LRScheduler
 
+from artist.field.actuators_ideal import IdealActuators
 from artist.field.heliostat_group import HeliostatGroup
 from artist.field.tower_target_areas_cylindrical import TowerTargetAreasCylindrical
 from artist.field.tower_target_areas_planar import TowerTargetAreasPlanar
@@ -110,8 +108,8 @@ class AimPointOptimizer:
             Shape is ``[2]``.
         bitmap_margin : int
             Number of extra pixels extending the original bitmap (default is 0).
-            The original pixels are shifted by this margin, so the target area lies within the 
-            inner part of the bitmap. This is needed, so that flux leaving the target is 
+            The original pixels are shifted by this margin, so the target area lies within the
+            inner part of the bitmap. This is needed, so that flux leaving the target is
             penalized by the flux loss. The power and flux density constraints only consider
             the flux on the target itself.
         epsilon : float
@@ -143,8 +141,12 @@ class AimPointOptimizer:
         self.epsilon = epsilon
         self.initial_aim_points = initial_aim_points
         self.target_plane_dimensions = self._get_target_plane_dimensions(device=device)
-        self.pixel_area = torch.prod(self.target_plane_dimensions) / torch.prod(self.bitmap_resolution)
-        self.max_flux_per_pixel = self.pixel_area * float(self.constraint_dict[constants.max_flux_density])
+        self.pixel_area = torch.prod(self.target_plane_dimensions) / torch.prod(
+            self.bitmap_resolution
+        )
+        self.max_flux_per_pixel = self.pixel_area * float(
+            self.constraint_dict[constants.max_flux_density]
+        )
         self.scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
 
     def _initialize_group_parameters(
@@ -233,14 +235,15 @@ class AimPointOptimizer:
                 device=device,
             )
 
-            if self.initial_aim_points is None or self.initial_aim_points.shape[0] != group.number_of_heliostats:
-                initial_aim_points = (
-                    self.get_initial_aim_points(
-                        target_area_index=self.target_area_index,
-                        positions=group.positions,
-                        center_fraction=0.3,
-                        device=device,
-                    )
+            if (
+                self.initial_aim_points is None
+                or self.initial_aim_points.shape[0] != group.number_of_heliostats
+            ):
+                initial_aim_points = self.get_initial_aim_points(
+                    target_area_index=self.target_area_index,
+                    positions=group.positions,
+                    center_fraction=0.3,
+                    device=device,
                 )
             else:
                 initial_aim_points = self.initial_aim_points
@@ -253,43 +256,107 @@ class AimPointOptimizer:
             )
 
             # Reparametrization of the motor positions (optimizable parameter).
+            # Limit the maximum motor position changes for both actuators.
             initial_motor_positions = (
                 group.kinematics.active_motor_positions.detach().clone()
             )
             initial_motor_positions_all_groups.append(initial_motor_positions)
             motor_positions_minimum = (
-                group.kinematics.actuators.non_optimizable_parameters[
+                group.kinematics.actuators.active_non_optimizable_parameters[
                     :, indices.actuator_min_motor_position
                 ]
             )
             motor_positions_maximum = (
-                group.kinematics.actuators.non_optimizable_parameters[
+                group.kinematics.actuators.active_non_optimizable_parameters[
                     :, indices.actuator_max_motor_position
                 ]
             )
+
+            # Distance of the initial motor positions to the physical motor limits in both directions.
             lower_margin = initial_motor_positions - motor_positions_minimum
             upper_margin = motor_positions_maximum - initial_motor_positions
 
-            increments = group.kinematics.actuators.non_optimizable_parameters[:, indices.actuator_increment]
-            pivot_radii = group.kinematics.actuators.non_optimizable_parameters[:, indices.actuator_pivot_radius]
-            
+            # Approximate angle change per motor step.
+            if isinstance(group.kinematics.actuators, IdealActuators):
+                # Ideal actuators use joint angles as motor positions.
+                rad_per_step = torch.ones_like(initial_motor_positions)
+            else:
+                # For linear actuators one increment step changes the stroke length, which rotates
+                # the joint by approximately 1 / (increment * pivot_radius) radians.
+                parameters = (
+                    group.kinematics.actuators.active_non_optimizable_parameters
+                )
+                rad_per_step = 1.0 / (
+                    parameters[:, indices.actuator_increment]
+                    * parameters[:, indices.actuator_pivot_radius]
+                )
+
             solar_tower = self.scenario.solar_tower
             target_area = solar_tower.index_to_target_area[self.target_area_index][0]
-            planar = (self.target_area_index < solar_tower.number_of_target_areas_per_type[indices.planar_target_areas])
+            planar = (
+                self.target_area_index
+                < solar_tower.number_of_target_areas_per_type[
+                    indices.planar_target_areas
+                ]
+            )
+            # Determine the target dimensions. Width and height are flipped because the first actuator in the rigid body kinematic
+            # determines elevation and the second actuator the azimuth. This part may need reconsideration when other kinematics are
+            # implemented.
             if planar:
                 target_area = cast(TowerTargetAreasPlanar, target_area)
-                target_extent = target_area.dimensions[self.target_area_index, indices.target_dimensions_height]
+                target_extent = torch.stack(
+                    [
+                        target_area.dimensions[
+                            self.target_area_index, indices.target_dimensions_height
+                        ],
+                        target_area.dimensions[
+                            self.target_area_index, indices.target_dimensions_width
+                        ],
+                    ]
+                )
             else:
                 target_area = cast(TowerTargetAreasCylindrical, target_area)
-                target_area_index = self.target_area_index - solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
-                target_extent = 2 * target_area.radii[target_area_index] * torch.sin(torch.clamp(target_area.opening_angles[target_area_index], max=torch.pi) / 2)
+                target_area_index = (
+                    self.target_area_index
+                    - solar_tower.number_of_target_areas_per_type[
+                        indices.planar_target_areas
+                    ]
+                )
+                visible_width = (
+                    2
+                    * target_area.radii[target_area_index]
+                    * torch.sin(
+                        torch.clamp(
+                            target_area.opening_angles[target_area_index], max=torch.pi
+                        )
+                        / 2
+                    )
+                )
+                target_extent = torch.stack(
+                    [target_area.heights[target_area_index], visible_width]
+                )
 
-            rad_per_step = 1.0 / (increments * pivot_radii)
-            distance = torch.norm(group.positions[:, :3] - initial_aim_points[:, :3], dim=-1)
-            spot_radius = distance * self.scenario.light_sources.light_source_list[0].distribution_parameters[constants.light_source_covariance]
-            max_shift = 0.5 * target_extent + 0.5 * spot_radius[:, None]
+            # The maximum allowed translation of the focal spot on the target is set as half the target extents plus
+            # half the expected extent of the flux. This allows fluxes to leave the target area during optimization but
+            # not to move too far away.
+            # The expected flux radius grows linearly with distance of heliostat to target, due to the angular spread of the sun.
+            distance = torch.norm(
+                group.positions[:, :3] - initial_aim_points[:, :3], dim=-1
+            )
+            spot_radius = distance * torch.sqrt(
+                torch.tensor(
+                    self.scenario.light_sources.light_source_list[
+                        0
+                    ].distribution_parameters[constants.light_source_covariance],
+                    device=device,
+                )
+            )
+            max_shift = 0.5 * target_extent + 1.5 * spot_radius[:, None]
+            # Number of motor steps needed for maximum shift.
             step_limit = max_shift / (2.0 * distance[:, None] * rad_per_step)
-            scale = torch.minimum(torch.minimum(lower_margin, upper_margin), step_limit).clamp(min=1.0)
+            scale = torch.minimum(
+                torch.minimum(lower_margin, upper_margin), step_limit
+            ).clamp(min=1.0)
 
             scales_all_groups.append(scale)
 
@@ -601,7 +668,6 @@ class AimPointOptimizer:
 
             log.info(f"Rank: {rank}, synchronized after aim point optimization.")
 
-
     def _compute_power_penalty(
         self,
         total_flux: torch.Tensor,
@@ -611,12 +677,12 @@ class AimPointOptimizer:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the penalty on the loss of intercepted power.
- 
+
         The intercepted power is not a hard limit but competes with the flux shape. It is therefore
         penalized with a fixed weight instead of an Augmented-Lagrangian multiplier, so that the
         trade-off between flux shape and intercepted power is explicit and controlled by
         ``weight_power``. A relative decrease up to ``energy_tolerance`` is not penalized.
- 
+
         Parameters
         ----------
         total_flux : torch.Tensor
@@ -628,7 +694,7 @@ class AimPointOptimizer:
             The weight of the power penalty.
         energy_tolerance : float
             The relative decrease of the intercepted power that is allowed without penalty.
- 
+
         Returns
         -------
         torch.Tensor
@@ -644,7 +710,7 @@ class AimPointOptimizer:
             * torch.clamp(relative_decrease - energy_tolerance, min=0.0) ** 2
         )
         return power_penalty
- 
+
     def _compute_local_flux_constraint(
         self,
         total_flux: torch.Tensor,
@@ -653,10 +719,10 @@ class AimPointOptimizer:
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Compute the Augmented-Lagrangian constraint on the maximum allowable flux density.
- 
+
         The violation is the mean relative excess over all pixels that exceed the maximum
         allowable flux per pixel. The violation is zero if the flux limit is satisfied everywhere.
- 
+
         Parameters
         ----------
         total_flux : torch.Tensor
@@ -666,7 +732,7 @@ class AimPointOptimizer:
             The current Augmented-Lagrangian multiplier.
         rho_local_flux : float
             The penalty parameter of the constraint.
- 
+
         Returns
         -------
         torch.Tensor
@@ -686,7 +752,6 @@ class AimPointOptimizer:
             + 0.5 * rho_local_flux * local_flux_violation**2
         )
         return local_flux_constraint, local_flux_violation
-
 
     @track_runtime(runtime_log)
     def optimize(
@@ -836,7 +901,7 @@ class AimPointOptimizer:
                 weight_power=weight_power,
                 energy_tolerance=energy_tolerance,
             )
- 
+
             # Augmented-Lagrangian constraint: no pixel may exceed the maximum allowable flux density.
             local_flux_constraint, local_flux_violation = (
                 self._compute_local_flux_constraint(
@@ -927,10 +992,10 @@ class AimPointOptimizer:
 
         # Broadcast final motor positions for each heliostat group from source rank to others.
         self._broadcast_motor_positions()
-        
+
         if self.ddp_setup["is_distributed"]:
             torch.distributed.barrier()
-        
+
         return loss.detach().cpu(), intercept_factor, loss_history
 
     def get_initial_aim_points(
@@ -945,11 +1010,11 @@ class AimPointOptimizer:
         Get initial aim points distributed over three horizontal levels on the target areas.
 
         For planar target areas this returns three different aim points. For cylinders and cylinder
-        sections it returns aim points on three horizontal lines on the target area.  
+        sections it returns aim points on three horizontal lines on the target area.
         Heliostats are distributed into three groups. Heliostats furthest away from the target
-        aim at the center level. The remaining heliostats alternate between the upper and lower aim 
+        aim at the center level. The remaining heliostats alternate between the upper and lower aim
         level. The field is distributed into sectors to assure equal distributions in asymmetric fields.
-        
+
         Parameters
         ----------
         target_area_index : int
@@ -976,24 +1041,33 @@ class AimPointOptimizer:
         device = get_device(device=device)
         solar_tower = self.scenario.solar_tower
 
-        target_area_indices = torch.full((positions.shape[0],), target_area_index, device=device)
+        target_area_indices = torch.full(
+            (positions.shape[0],), target_area_index, device=device
+        )
         aim_points = solar_tower.get_centers_of_target_areas(
             target_area_indices=target_area_indices, positions=positions, device=device
         )
 
         local_target_up_axis = torch.zeros(4, device=device)
         target_height = torch.zeros(1, device=device)
-        
+
         target_area = solar_tower.index_to_target_area[target_area_index][0]
-        planar = (target_area_index < solar_tower.number_of_target_areas_per_type[indices.planar_target_areas])
+        planar = (
+            target_area_index
+            < solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
+        )
         if planar:
             target_area = cast(TowerTargetAreasPlanar, target_area)
-            local_target_up_axis = torch.tensor([0.0, 0.0, 1.0, 0.0], device=device)
-            target_height = target_area.dimensions[target_area_index, indices.target_dimensions_height]
+            local_target_up_axis = torch.tensor([0.0, 0.0, 1.0], device=device)
+            target_height = target_area.dimensions[
+                target_area_index, indices.target_dimensions_height
+            ]
 
         else:
             target_area = cast(TowerTargetAreasCylindrical, target_area)
-            target_area_index -= solar_tower.number_of_target_areas_per_type[indices.planar_target_areas]
+            target_area_index -= solar_tower.number_of_target_areas_per_type[
+                indices.planar_target_areas
+            ]
             local_target_up_axis = target_area.axes[target_area_index, :3]
             target_height = target_area.heights[target_area_index]
 

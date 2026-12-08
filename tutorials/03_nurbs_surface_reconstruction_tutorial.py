@@ -12,6 +12,7 @@ from artist.flux import bitmap
 from artist.io import (
     CalibrationDataParser,
     PaintCalibrationDataParser,
+    paint_scenario_parser,
 )
 from artist.optim import SurfaceReconstructor
 from artist.optim.loss import KLDivergenceLoss
@@ -119,7 +120,10 @@ def create_fluxes(
             )
 
             # Perform heliostat-based ray tracing.
-            bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+            (
+                bitmaps_per_heliostat,
+                _,
+            ) = ray_tracer.trace_rays(
                 incident_ray_directions=incident_ray_directions,
                 active_heliostats_mask=active_heliostats_mask,
                 target_area_indices=target_area_indices,
@@ -330,7 +334,8 @@ optimizer_dict = {
     constants.tolerance: 1e-5,
     constants.max_epoch: 400,
     constants.batch_size: 30,
-    constants.log_step: 10,
+    constants.batch_size_outer: 15,
+    constants.log_step: 5,
     constants.early_stopping_delta: 1e-4,
     constants.early_stopping_patience: 100,
     constants.early_stopping_window: 100,
@@ -339,17 +344,17 @@ optimizer_dict = {
 scheduler_dict = {
     constants.scheduler_type: constants.cyclic,
     constants.gamma: 0.99,
-    constants.lr_min: 1e-6,
-    constants.lr_max: 0.0001,
-    constants.step_size_up: 100,
-    constants.reduce_factor: 0.5,
-    constants.patience: 10,
-    constants.threshold: 1e-4,
+    constants.lr_min: 2e-6,
+    constants.lr_max: 5e-5,
+    constants.step_size_up: 20,
+    constants.reduce_factor: 0.2,
+    constants.patience: 3,
+    constants.threshold: 0.001,
     constants.cooldown: 5,
 }
 # Configure the regularizers and constraints.
 constraint_dict = {
-    constants.weight_smoothness: 0.005,
+    constants.weight_smoothness: 0.00,
     constants.weight_ideal_surface: 0.005,
     constants.rho_flux_integral: 1.0,
     constants.energy_tolerance: 0.01,
@@ -396,7 +401,7 @@ with setup_distributed_environment(
     # Another possibility would be the pixel loss:
     # loss_definition = PixelLoss(scenario=scenario)
 
-    scenario.set_number_of_rays(number_of_rays=190)
+    scenario.set_number_of_rays(number_of_rays=180)
     resolution = torch.tensor([256, 256], device=device)
 
     # Visualize the surfaces and flux distributions from the initial heliostats.
@@ -419,7 +424,6 @@ with setup_distributed_environment(
         data=data,
         optimization_configuration=optimization_configuration,
         bitmap_resolution=resolution,
-        device=device,
     )
 
     # Reconstruct surfaces.
