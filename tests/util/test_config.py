@@ -386,6 +386,7 @@ def test_heliostat_list(heliostat: HeliostatConfig) -> None:
 
     assert "heliostat_1" in dictionary
 
+
 def test_mirror_config() -> None:
     """Test that ``MirrorConfig`` uses the defaults and produces a dict with the optical mirror properties."""
     default_config = MirrorConfig()
@@ -400,6 +401,7 @@ def test_mirror_config() -> None:
         constants.mirror_roughness: 0.5,
         constants.mirror_reflectivity: 0.9,
     }
+
 
 @pytest.mark.parametrize(
     "mirror_roughness, mirror_reflectivity, error",

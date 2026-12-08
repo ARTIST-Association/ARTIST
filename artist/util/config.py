@@ -620,6 +620,8 @@ class MirrorConfig:
             constants.mirror_roughness: self.mirror_roughness,
             constants.mirror_reflectivity: self.mirror_reflectivity,
         }
+
+
 class KinematicsDeviations:
     """
     Store the kinematics deviations.

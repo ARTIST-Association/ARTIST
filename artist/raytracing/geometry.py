@@ -401,23 +401,29 @@ def line_cylinder_intersections(
         cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
     )
     angles = torch.remainder(
-        relative_angles + opening_angles.view(-1, 1, 1) / 2,
-        2 * torch.pi
+        relative_angles + opening_angles.view(-1, 1, 1) / 2, 2 * torch.pi
     )
     is_full_cylinder = opening_angles.view(-1, 1, 1) >= (2 * torch.pi - 1e-5)
 
     # Margin in physical units (one pixel spans height / (resolution - 1) and opening_angle / (resolution - 1)).
     margin_height = (
-        bitmap_margin * heights.view(-1, 1, 1) / (bitmap_resolution[indices.unbatched_bitmap_u] - 1)
+        bitmap_margin
+        * heights.view(-1, 1, 1)
+        / (bitmap_resolution[indices.unbatched_bitmap_u] - 1)
     )
     margin_angle = (
-        bitmap_margin * opening_angles.view(-1, 1, 1) / (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
+        bitmap_margin
+        * opening_angles.view(-1, 1, 1)
+        / (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
     )
 
     if bitmap_margin > 0:
-        # Cylinder sectors with a margin need different handling.
         # Angles are measured from the sector center in (-pi, pi]. Rays slightly
         # outside of the sector get small negative angles instead of angles close to 2 * pi.
+        # Cylinder sectors with a margin need special handling. Rays hitting the receiver close to 0°
+        # but outside the bounds of the target are wrapped around. For example a ray hitting at -1° is
+        # wrapped as 359°, with a margin this puts the ray on the wrong side of the cylinder sector and
+        # produces gradients on the wrong side.
         angles = torch.where(
             is_full_cylinder,
             angles,
@@ -430,7 +436,8 @@ def line_cylinder_intersections(
     angle_valid = torch.where(
         is_full_cylinder,
         torch.ones_like(angles, dtype=torch.bool),
-        (angles >= -margin_angle) & (angles <= opening_angles.view(-1, 1, 1) + margin_angle),
+        (angles >= -margin_angle)
+        & (angles <= opening_angles.view(-1, 1, 1) + margin_angle),
     )
 
     intersections_on_target = (

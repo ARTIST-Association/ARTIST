@@ -181,6 +181,7 @@ def test_surface_evaluation_chunk_size_must_be_positive(
         )
     assert "The surface evaluation chunk size must be positive" in str(exc_info.value)
 
+
 @pytest.mark.parametrize(
     "mirror_config, expected",
     [

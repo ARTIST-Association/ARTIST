@@ -121,7 +121,6 @@ def test_aim_point_optimizer(
         constants.early_stopping_window: early_stopping_window,
     }
     constraint_dict = {
-
         constants.intercepted_loss_weight: 8,
         constants.energy_tolerance: 0.01,
         constants.rho_local_flux: 0.5,

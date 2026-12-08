@@ -123,8 +123,12 @@ def test_generate_scenario(
 
         heliostats = f[constants.heliostat_key]
         assert h5_columnar_heliostats.is_columnar(heliostats)
-        assert heliostats.attrs[constants.mirror_roughness] == (constants.default_mirror_roughness)
-        assert heliostats.attrs[constants.mirror_reflectivity] == (constants.default_mirror_reflectivity)
+        assert heliostats.attrs[constants.mirror_roughness] == (
+            constants.default_mirror_roughness
+        )
+        assert heliostats.attrs[constants.mirror_reflectivity] == (
+            constants.default_mirror_reflectivity
+        )
         assert heliostats[constants.names].asstr()[()].tolist() == ["heliostat_1"]
         assert heliostats[constants.heliostat_position][()].tolist() == [
             [0.0, 1.0, 0.0, 1.0]

@@ -1,4 +1,5 @@
 from typing import cast
+
 import torch
 from typing_extensions import Self
 

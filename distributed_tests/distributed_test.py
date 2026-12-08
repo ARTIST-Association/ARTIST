@@ -10,6 +10,7 @@ import h5py
 import torch
 import yaml
 
+from artist.geometry import coordinates
 from artist.optim.aim_point_optimizer import AimPointOptimizer
 from artist.optim.loss import KLDivergenceLoss
 from artist.scenario.scenario import Scenario
@@ -93,11 +94,11 @@ def start_optimize(
             constants.cooldown: int(aim_point_config[constants.cooldown]),
         },
         constants.constraints: {
-            "lambda_intensity_reward": float(
-                aim_point_config["lambda_intensity_reward"]
+            constants.intercepted_loss_weight: float(
+                aim_point_config[constants.intercepted_loss_weight]
             ),
-            constants.rho_flux_integral: float(
-                aim_point_config[constants.rho_flux_integral]
+            constants.energy_tolerance: float(
+                aim_point_config[constants.energy_tolerance]
             ),
             constants.rho_local_flux: float(aim_point_config[constants.rho_local_flux]),
             constants.max_flux_density: float(
@@ -113,13 +114,11 @@ def start_optimize(
         device = ddp_setup["device"]
 
         number_of_surface_points_per_facet = torch.tensor([20, 20], device=device)
-        number_of_control_points_per_facet = torch.tensor([3, 3], device=device)
 
         with h5py.File(scenario_path) as scenario_file:
             scenario = Scenario.load_scenario_from_hdf5(
                 scenario_file=scenario_file,
                 number_of_surface_points_per_facet=number_of_surface_points_per_facet,
-                change_number_of_control_points_per_facet=number_of_control_points_per_facet,
                 device=device,
             )
 
@@ -129,17 +128,24 @@ def start_optimize(
         bitmap_resolution = torch.tensor(
             aim_point_config["bitmap_resolution"], device=device
         )
-        baseline_incident_ray_direction = torch.nn.functional.normalize(
-            torch.tensor(
-                aim_point_config["baseline_incident_ray_direction"], device=device
-            ),
-            dim=0,
-        )
         baseline_target_area = aim_point_config["baseline_target_area"]
         baseline_dni = aim_point_config["dni"]
+        azimuths = torch.tensor([0])
+        elevations = torch.tensor([62.5])
+        light_source_positions_enu = coordinates.azimuth_elevation_to_enu(
+            azimuths, elevations, degree=True, device=device
+        )
+        light_source_positions = coordinates.convert_3d_points_to_4d_format(
+            light_source_positions_enu, device=device
+        )
+        baseline_incident_ray_direction = (
+            torch.tensor([0.0, 0.0, 0.0, 1.0], device=device) - light_source_positions
+        )[0]
 
         ground_truth = torch.load(
-            data_dir / "optimal_flux.pt", weights_only=False, map_location=device
+            data_dir / "optimal_flux_circular.pt",
+            weights_only=False,
+            map_location=device,
         )
         # e_trapezoid = bitmap.trapezoid_distribution(
         #     total_width=bitmap_resolution[indices.unbatched_bitmap_e],
@@ -155,16 +161,26 @@ def start_optimize(
         # )
         # eu_trapezoid = u_trapezoid[:, None] * e_trapezoid[None]
         # ground_truth = eu_trapezoid / eu_trapezoid.sum()
-
         # Set all edge values to zero
         # ground_truth[0, :] = 0.0   # Top
         # ground_truth[-1, :] = 0.0  # Bottom
         # ground_truth[:, 0] = 0.0   # Left
         # ground_truth[:, -1] = 0.0  # Right
-
         # import matplotlib.pyplot as plt
         # plt.imshow(ground_truth.cpu().detach())
         # plt.savefig("optimized_ground_truth")
+
+        # height, width = 153, 400
+        # y = torch.linspace(0, 1, height)
+        # gradient = torch.clamp(
+        #     torch.minimum(y / 0.3, (1 - y) / 0.7),
+        #     min=0,
+        #     max=1
+        # )
+        # # plt.imshow(bitmap)
+        # # plt.savefig("test")
+        # ground_truth = gradient.unsqueeze(1).expand(height, width)
+        # torch.save(ground_truth, data_dir / "optimal_flux_circular.pt")
 
         loss_definition = KLDivergenceLoss()
 
@@ -179,7 +195,7 @@ def start_optimize(
             ground_truth=ground_truth,
             dni=baseline_dni,
             bitmap_resolution=bitmap_resolution,
-            data_dir=data_dir,
+            bitmap_margin=10,
             device=device,
         )
         aimpoint_optimization_final_loss, intercept_factor_recon = (
@@ -287,7 +303,10 @@ def main() -> None:
 
     for i in range(5):
         # Define scenario paths and viable heliostat data paths.
-        scenario_path_ideal = data_dir / f"ideal_heliostats_{args.number_heliostats}.h5"
+        # scenario_path_ideal = data_dir / f"circular_{args.number_heliostats}.h5"
+        scenario_path_ideal = (
+            "/workVERLEIHNIX/mb/ARTIST/distributed_tests/data/circular_30000.h5"
+        )
 
         runtime_log.info(f"Start {i} -----------------")
         start_optimize(

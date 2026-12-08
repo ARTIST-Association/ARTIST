@@ -111,6 +111,7 @@ def test_load_actuator_parameters(
         )
     assert expected_error_message_fragment in str(exc_info.value)
 
+
 @pytest.mark.parametrize(
     "stored_properties, expected, expected_warnings",
     [

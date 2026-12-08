@@ -494,10 +494,15 @@ class HeliostatField:
                         create_planar_nurbs_control_points(
                             number_of_control_points=change_number_of_control_points_per_facet,
                             canting=canting,
-                            degrees=degrees[0],   # Assumption: all facets share the same degree.
+                            degrees=degrees[
+                                0
+                            ],  # Assumption: all facets share the same degree.
                             device=cpu,
                         )
-                        for canting, degrees in zip(group[constants.facets_canting], group[constants.facet_degrees])
+                        for canting, degrees in zip(
+                            group[constants.facets_canting],
+                            group[constants.facet_degrees],
+                        )
                     ]
                 )
                 if rank == 0:

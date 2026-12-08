@@ -104,6 +104,7 @@ def test_trace_rays_unaligned_heliostats_error(
 
         assert expected in str(exc_info.value)
 
+
 def _trace_single_heliostat(
     mirror_roughness: float,
     mirror_reflectivity: float,
@@ -185,6 +186,7 @@ def _trace_single_heliostat(
         device=device,
     )
     return bitmaps
+
 
 def test_mirror_reflectivity_scales_flux(device: torch.device) -> None:
     """

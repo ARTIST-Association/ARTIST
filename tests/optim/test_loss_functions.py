@@ -573,10 +573,7 @@ def test_angle_loss(
 
 @pytest.mark.parametrize(
     "kwargs",
-    [
-        (False),
-        (True)
-    ],
+    [(False), (True)],
 )
 def test_normalized_l1_loss(
     device: torch.device,
@@ -606,19 +603,19 @@ def test_normalized_l1_loss(
     prediction[2, 0, 0] = 1.0
     prediction[2, 1, 1] = 1.0
 
-    normalizedL1 = NormalizedL1()
+    normalized_l1 = NormalizedL1()
 
     if not kwargs:
         with pytest.raises(ValueError) as exc_info:
-            loss = normalizedL1(
+            loss = normalized_l1(
                 prediction=prediction.to(device),
                 ground_truth=ground_truth.to(device),
             )
-        assert (
-            "The normalized L1 loss expects 'reduction_dimensions'" in str(exc_info.value)
+        assert "The normalized L1 loss expects 'reduction_dimensions'" in str(
+            exc_info.value
         )
     else:
-        loss = normalizedL1(
+        loss = normalized_l1(
             prediction=prediction.to(device),
             ground_truth=ground_truth.to(device),
             reduction_dimensions=(1, 2),

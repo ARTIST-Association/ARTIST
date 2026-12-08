@@ -89,7 +89,9 @@ def greville_abscissae(
             f"At least degree + 1 = {degree + 1} control points are required, got {number_of_control_points}."
         )
     if degree == 0:
-        return torch.linspace(0, 1, number_of_control_points, device=device, dtype=dtype)
+        return torch.linspace(
+            0, 1, number_of_control_points, device=device, dtype=dtype
+        )
 
     # Same clamped uniform knot vector as in NURBSSurfaces.calculate_uniform_knot_vectors.
     knots = torch.cat(

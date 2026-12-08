@@ -176,9 +176,7 @@ class HeliostatGroup:
         self.active_heliostats_mask = torch.zeros(
             self.number_of_heliostats, device=device
         )
-        self.active_positions = torch.zeros(
-            self.number_of_heliostats, device=device
-        )
+        self.active_positions = torch.zeros(self.number_of_heliostats, device=device)
         self.active_surface_points = torch.empty_like(
             self.surface_points, device=device
         )

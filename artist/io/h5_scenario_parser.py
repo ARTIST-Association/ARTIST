@@ -11,6 +11,7 @@ from artist.util.env import get_device
 log = logging.getLogger(__name__)
 """A logger for the HDF5 scenario parser."""
 
+
 def surface_config(
     prototype: bool,
     scenario_file: h5py.File,
@@ -77,6 +78,7 @@ def surface_config(
     ]
     return SurfaceConfig(facet_list=facet_list)
 
+
 def mirror_config(scenario_file: h5py.File) -> MirrorConfig:
     """
     Load the optical mirror properties of the heliostats from an HDF5 scenario file.
@@ -108,6 +110,7 @@ def mirror_config(scenario_file: h5py.File) -> MirrorConfig:
             )
             properties[key] = default
     return MirrorConfig(**properties)
+
 
 def kinematics_deviations(
     prototype: bool,

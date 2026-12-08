@@ -1,6 +1,6 @@
 import logging
-from collections.abc import Sequence
 import math
+from collections.abc import Sequence
 from typing import cast
 
 import h5py

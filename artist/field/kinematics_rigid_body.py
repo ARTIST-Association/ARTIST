@@ -207,9 +207,7 @@ class RigidBody(Kinematics):
         # flat on the ground, i.e., the surface normals are pointing upwards [0.0, 0.0, 1.0]. The kinematics model below is formulated
         # in a heliostat-local frame in which the mirror normal in the reference pose points south (0, -1, 0). The flat surface is
         # therefore first rotated into this local reference pose. This offset is the same for every heliostat.
-        self.reference_normal = torch.tensor(
-            [0.0, -1.0, 0.0, 0.0], device=device
-        )
+        self.reference_normal = torch.tensor([0.0, -1.0, 0.0, 0.0], device=device)
         sampled_surface_orientation = torch.tensor(
             [[0.0, 0.0, 1.0, 0.0]], device=device
         )
@@ -278,7 +276,6 @@ class RigidBody(Kinematics):
             ],
             dim=-2,
         )
-
 
     def _compute_orientations_from_motor_positions(
         self,
@@ -573,11 +570,21 @@ class RigidBody(Kinematics):
             device=device,
         )
 
-        min_pos = self.actuators.active_non_optimizable_parameters[:, indices.actuator_min_motor_position]
-        max_pos = self.actuators.active_non_optimizable_parameters[:, indices.actuator_max_motor_position]
+        min_pos = self.actuators.active_non_optimizable_parameters[
+            :, indices.actuator_min_motor_position
+        ]
+        max_pos = self.actuators.active_non_optimizable_parameters[
+            :, indices.actuator_max_motor_position
+        ]
 
-        violation_1 = (torch.relu(min_pos - motor_positions_1) + torch.relu(motor_positions_1 - max_pos)).sum(dim=1)
-        violation_2 = (torch.relu(min_pos - motor_positions_2) + torch.relu(motor_positions_2 - max_pos)).sum(dim=1)
+        violation_1 = (
+            torch.relu(min_pos - motor_positions_1)
+            + torch.relu(motor_positions_1 - max_pos)
+        ).sum(dim=1)
+        violation_2 = (
+            torch.relu(min_pos - motor_positions_2)
+            + torch.relu(motor_positions_2 - max_pos)
+        ).sum(dim=1)
 
         # Prefer the solution that violates the limits less. If both are equally valid
         # (usually both 0), prefer the non-flipped branch with the smaller second joint angle.
@@ -586,14 +593,18 @@ class RigidBody(Kinematics):
             & (second_joint_angle_1.abs() <= second_joint_angle_2.abs())
         )
 
-        invalid_rows = torch.nonzero(torch.minimum(violation_1, violation_2) > 0)[:, indices.squeeze_index]
+        invalid_rows = torch.nonzero(torch.minimum(violation_1, violation_2) > 0)[
+            :, indices.squeeze_index
+        ]
         if invalid_rows.numel() > 0:
             log.warning(
                 f"No motor position combination within limits for active heliostat number(s): "
                 f"{invalid_rows.tolist()}. Using the solution closest to the limits."
             )
 
-        motor_positions = torch.where(choose_1[:, None], motor_positions_1, motor_positions_2)
+        motor_positions = torch.where(
+            choose_1[:, None], motor_positions_1, motor_positions_2
+        )
 
         return motor_positions
 

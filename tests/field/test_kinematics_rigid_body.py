@@ -1204,10 +1204,8 @@ def test_motor_positions_to_orientations(
     )
 
 
-
 def _rigid_body_with_mounts(
-    initial_orientations: torch.Tensor, 
-    device: torch.device
+    initial_orientations: torch.Tensor, device: torch.device
 ) -> RigidBody:
     """
     Create an ideal rigid body kinematics at the origin with the given mount directions and no deviations.
@@ -1273,6 +1271,7 @@ def test_vertical_initial_orientation_is_rejected(device: torch.device) -> None:
         )
     assert "Initial orientations need a non-zero horizontal" in str(exc_info.value)
 
+
 def test_mounting_rotations(device: torch.device) -> None:
     """
     Test that the mounting rotations are proper rotations about the up axis mapping south onto the mount direction.
@@ -1294,7 +1293,8 @@ def test_mounting_rotations(device: torch.device) -> None:
             [0.0, 1.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0, 0.0],
             [-2.0, -1.0, 0.7, 0.0],
-        ], device=device
+        ],
+        device=device,
     )
     rotations = RigidBody._mounting_rotations(mounts)
 
@@ -1341,7 +1341,8 @@ def test_forward_kinematics_rotates_with_mount(device: torch.device) -> None:
             [0.0, 1.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0, 0.0],
             [-2.0, -1.0, 0.7, 0.0],
-        ], device=device
+        ],
+        device=device,
     )
     kinematics = _rigid_body_with_mounts(mounts, device)
     motor_positions = torch.tensor([[0.3, -0.4]], device=device).expand(len(mounts), 2)
@@ -1349,7 +1350,7 @@ def test_forward_kinematics_rotates_with_mount(device: torch.device) -> None:
     orientations = kinematics.motor_positions_to_orientations(
         motor_positions=motor_positions, device=device
     )
-    expected = (RigidBody._mounting_rotations(mounts) @ orientations[0])
+    expected = RigidBody._mounting_rotations(mounts) @ orientations[0]
 
     torch.testing.assert_close(orientations, expected, atol=1e-6, rtol=1e-6)
 
@@ -1378,11 +1379,14 @@ def test_inverse_kinematics_with_rotated_mounts(device: torch.device) -> None:
             [0.0, 1.0, 0.0, 0.0],
             [-1.0, 0.0, 0.0, 0.0],
             [-2.0, -1.0, 0.7, 0.0],
-        ], device=device
+        ],
+        device=device,
     )
     number_of_heliostats = len(mounts)
     kinematics = _rigid_body_with_mounts(mounts, device)
-    aim_points = torch.tensor([[3.0, -40.0, 30.0, 1.0]], device=device).expand(number_of_heliostats, 4)
+    aim_points = torch.tensor([[3.0, -40.0, 30.0, 1.0]], device=device).expand(
+        number_of_heliostats, 4
+    )
     incident_ray_directions = torch.nn.functional.normalize(
         torch.tensor([[0.2, 0.6, -0.5, 0.0]], device=device), dim=-1
     ).expand(number_of_heliostats, 4)

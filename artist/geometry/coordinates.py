@@ -1,4 +1,5 @@
 from typing import TYPE_CHECKING, cast
+
 import torch
 
 if TYPE_CHECKING:
