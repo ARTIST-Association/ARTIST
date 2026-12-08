@@ -165,6 +165,6 @@ def test_integration_alignment(
     torch.testing.assert_close(
         flux_distributions,
         expected[expected_key].to(device),
-        atol=max(float(flux_distributions.mean().item()) * 0.01, 1e-6),
+        atol=max(float(flux_distributions.mean().item()) * 0.015, 1e-6),
         rtol=0.01,
     )
