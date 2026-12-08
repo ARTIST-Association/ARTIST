@@ -104,7 +104,7 @@ def create_flux(label: str, resolution: torch.Tensor) -> torch.Tensor:
         )
 
         # Perform heliostat-based ray tracing.
-        bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+        bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
             incident_ray_directions=incident_ray_directions,
             active_heliostats_mask=active_heliostats_mask,
             target_area_indices=target_area_indices,
@@ -252,9 +252,9 @@ scheduler_dict = {
 }
 # Configure the regularizers and constraints.
 constraint_dict = {
-    constants.rho_flux_integral: 1.0,
-    constants.rho_local_flux: 0.1,
-    constants.rho_intercept: 0.01,
+    constants.energy_tolerance: 0.01,
+    constants.intercepted_loss_weight: 8,
+    constants.rho_local_flux: 0.5,
     constants.max_flux_density: 1000000,
 }
 # Combine configurations.
@@ -357,7 +357,7 @@ with setup_distributed_environment(
     )
 
     # Optimize the motor positions.
-    final_loss, _, _, _, _ = aim_point_optimizer.optimize(
+    final_loss, _ = aim_point_optimizer.optimize(
         loss_definition=loss_definition, device=device
     )
 

@@ -93,7 +93,6 @@ class SurfaceReconstructor:
             | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
         ],
         optimization_configuration: dict[str, Any],
-        case: str = None,
         dni: float | None = None,
         number_of_surface_points: torch.Tensor = torch.tensor([50, 50]),
         bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
@@ -147,7 +146,6 @@ class SurfaceReconstructor:
         self.bitmap_resolution = bitmap_resolution.to(device)
         self.epsilon = epsilon
 
-        self.case = case
         self.batch_size_outer = self.optimizer_dict[constants.batch_size_outer]
 
     def _validate(
@@ -189,6 +187,10 @@ class SurfaceReconstructor:
             Validation losses per sample.
         """
         device = get_device(device=device)
+
+        # Without validation samples there is nothing to validate.
+        if data_split.target_area_indices_test.numel() == 0:
+            return torch.empty(0, device=device)
 
         heliostat_group.activate_heliostats(
             active_heliostats_mask=data_split.active_heliostats_mask_test,
@@ -769,7 +771,7 @@ class SurfaceReconstructor:
     def _synchronize_reconstruction_across_ranks(
         self,
         final_loss_per_heliostat: torch.Tensor,
-    ) -> list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]:
+    ) -> None:
         """
         Synchronize the reconstruction results across all distributed ranks.
 
@@ -783,11 +785,6 @@ class SurfaceReconstructor:
             Shape is ``[total_number_of_heliostats_in_scenario]``.
         loss_history : list[dict[str, list[float] | dict[str, torch.Tensor]]]
             The local rank's loss histories per heliostat group.
-
-        Returns
-        -------
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-            Loss histories grouped by rank.
         """
         rank = self.ddp_setup["rank"]
 
@@ -810,9 +807,7 @@ class SurfaceReconstructor:
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[
-        torch.Tensor, list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]
-    ]:
+    ) -> torch.Tensor:
         """
         Reconstruct NURBS surfaces from bitmaps.
 
@@ -830,21 +825,9 @@ class SurfaceReconstructor:
         torch.Tensor
             The final reconstruction loss per heliostat, one entry per heliostat in the scenario.
             Shape is ``[total_number_of_heliostats_in_scenario]``.
-        list[list[dict[str, list[float] | dict[str, torch.Tensor]]]]]
-            Loss histories over epochs grouped by rank.
-
-            - Outer list: one entry per rank.
-            - Inner list: one entry per heliostat group processed on that rank.
-            - Each group entry is a dict with keys:
-              ``"total_loss"``, ``"flux_loss"``, ``"smoothness_regularizer"``,
-              ``"ideal_regularizer"``, ``"flux_integral"``, and
-              ``"flux_integral_constraint"``.
-              Each value is a list of per-epoch scalar floats.
-
-              In non-distributed mode, this is a single-rank container: ``[local_group_histories]``.
         """
         device = get_device(device=device)
-        rank = self.ddp_setup[constants.rank]
+        rank = self.ddp_setup["rank"]
 
         if rank == 0:
             log.info("Beginning surface reconstruction.")
@@ -853,7 +836,9 @@ class SurfaceReconstructor:
             self._initialize_reconstruction_bookkeeping(device=device)
         )
 
-        data_mappings = self.data[constants.heliostat_data_mapping]
+        data_mappings: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]] = (
+            self.data[constants.heliostat_data_mapping]
+        )
 
         for i in range(0, len(data_mappings), self.batch_size_outer):
             batch_data = {
@@ -867,9 +852,9 @@ class SurfaceReconstructor:
             }
 
             # Process only groups assigned to this rank.
-            for heliostat_group_index in self.ddp_setup[
-                constants.groups_to_ranks_mapping
-            ][rank]:
+            for heliostat_group_index in self.ddp_setup["groups_to_ranks_mapping"][
+                rank
+            ]:
                 heliostat_group: HeliostatGroup = (
                     self.scenario.heliostat_field.heliostat_groups[
                         heliostat_group_index
@@ -1057,13 +1042,7 @@ class SurfaceReconstructor:
                         else:
                             scheduler.step()
 
-                        stop = early_stopper.step(total_loss.item())
-
-                        if epoch % log_step == 0 or stop:
-                            log.info(
-                                f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}, LR: {optimizer.param_groups[0]['lr']}",
-                            )
-
+                        if epoch % log_step == 0:
                             with torch.no_grad():
                                 validation_loss = self._validate(
                                     heliostat_group=heliostat_group,
@@ -1071,10 +1050,15 @@ class SurfaceReconstructor:
                                     evaluation_points=evaluation_points,
                                     device=device,
                                 )
+                            log.info(
+                                f"Rank: {rank}, Epoch: {epoch}, Loss: {total_loss}, Validation loss: {validation_loss.mean()}, LR: {optimizer.param_groups[0]['lr']}",
+                            )
 
-                        # Early stopping when loss did not improve for a predefined number of epochs.
-                        if stop:
-                            log.info(f"Early stopping at epoch {epoch}.")
+                        # Early stopping when the training loss did not improve for a predefined number of epochs.
+                        if early_stopper.step(total_loss.item()):
+                            log.info(
+                                f"Rank: {rank}, Early stopping at epoch {epoch}, Loss: {total_loss}."
+                            )
                             break
 
                         epoch += 1
@@ -1100,7 +1084,7 @@ class SurfaceReconstructor:
 
         self.scenario.heliostat_field.update_surfaces(device=device)
 
-        return final_loss_per_heliostat.detach().cpu(), None
+        return final_loss_per_heliostat.detach().cpu()
 
     @staticmethod
     def lock_control_points_on_outer_edges(

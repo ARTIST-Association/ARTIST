@@ -12,7 +12,6 @@ from artist.flux import bitmap
 from artist.io import (
     CalibrationDataParser,
     PaintCalibrationDataParser,
-    paint_scenario_parser,
 )
 from artist.optim import SurfaceReconstructor
 from artist.optim.loss import KLDivergenceLoss

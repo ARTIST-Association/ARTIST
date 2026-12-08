@@ -12,7 +12,8 @@ from artist.optim import training
 from artist.optim.loss import Loss
 from artist.raytracing.heliostat_ray_tracer import HeliostatRayTracer
 from artist.scenario.scenario import Scenario
-from artist.util import constants, indices, runtime_log, track_runtime
+from artist.scene.sun import Sun
+from artist.util import constants, indices
 from artist.util.env import DdpSetup, get_device
 
 log = logging.getLogger(__name__)
@@ -343,14 +344,20 @@ class AimPointOptimizer:
             distance = torch.norm(
                 group.positions[:, :3] - initial_aim_points[:, :3], dim=-1
             )
-            spot_radius = distance * torch.sqrt(
-                torch.tensor(
-                    self.scenario.light_sources.light_source_list[
-                        0
-                    ].distribution_parameters[constants.light_source_covariance],
-                    device=device,
+            light_source = self.scenario.light_sources.light_source_list[0]
+            if isinstance(light_source, Sun):
+                spot_radius = distance * torch.sqrt(
+                    torch.tensor(
+                        light_source.distribution_parameters[
+                            constants.light_source_covariance
+                        ],
+                        device=device,
+                    )
                 )
-            )
+            # As of now only 'Sun' exists as light source, the estimated focal spot radius needs to be derived if new
+            # light sources are implemented. 0.5 is a placeholder for now.
+            else:
+                spot_radius = 0.5
             max_shift = 0.5 * target_extent + 1.5 * spot_radius[:, None]
             # Number of motor steps needed for maximum shift.
             step_limit = max_shift / (2.0 * distance[:, None] * rad_per_step)
@@ -531,9 +538,8 @@ class AimPointOptimizer:
         active_heliostats_masks_all_groups: list[torch.Tensor],
         target_area_indices_all_groups: list[torch.Tensor],
         incident_ray_directions_all_groups: list[torch.Tensor],
-        group_offsets: torch.Tensor,
         device: torch.device,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """
         Ray trace all heliostat groups on this rank and accumulate the flux on the target.
 
@@ -545,8 +551,6 @@ class AimPointOptimizer:
             The target area indices per group.
         incident_ray_directions_all_groups : list[torch.Tensor]
             The incident ray directions per group.
-        group_offsets : torch.Tensor
-            Offsets mapping group-local heliostat indices to global-flat index positions.
         device : torch.device
             The device on which to perform computations or load tensors and models.
 
@@ -556,10 +560,6 @@ class AimPointOptimizer:
             The accumulated flux distribution on the target.
         torch.Tensor
             The intercept factors per heliostat.
-        torch.Tensor
-            The on-target factors per heliostat.
-        torch.Tensor
-            The blocking factors per heliostat.
         """
         rank = self.ddp_setup["rank"]
 
@@ -753,12 +753,11 @@ class AimPointOptimizer:
         )
         return local_flux_constraint, local_flux_violation
 
-    @track_runtime(runtime_log)
     def optimize(
         self,
         loss_definition: Loss,
         device: torch.device | None = None,
-    ) -> tuple[torch.Tensor, dict[str, list], torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         r"""
         Optimize the motor positions for optimal aim points.
 
@@ -805,16 +804,8 @@ class AimPointOptimizer:
         -------
         torch.Tensor
             Final loss of the aim point optimization.
-        dict[str, list]
-            Loss history over epochs, with keys ``"total_loss"``, ``"flux_loss"``,
-            ``"local_flux_constraint"``, ``"intercept_constraint"``, ``"flux_integral_constraint"``,
-            and ``"flux_integral"``. Each value is a list of per-epoch scalar floats.
         torch.Tensor
-            Final intercept factors for each heliostat.
-        torch.Tensor
-            Final fraction of rays hitting the target, neglecting blocking effects, for each heliostat.
-        torch.Tensor
-            Final fraction of rays not being blocked, for each heliostat.
+            Final intercept factors.
         """
         device = get_device(device)
         rank = self.ddp_setup["rank"]
@@ -852,8 +843,6 @@ class AimPointOptimizer:
         lambda_local_flux: torch.Tensor | float = 0.0
         rho_local_flux = self.constraint_dict[constants.rho_local_flux]
 
-        loss_history = []
-
         # Start the optimization.
         loss = torch.tensor(torch.inf)
         epoch = 0
@@ -882,7 +871,6 @@ class AimPointOptimizer:
                 active_heliostats_masks_all_groups=active_heliostats_masks_all_groups,
                 target_area_indices_all_groups=target_area_indices_all_groups,
                 incident_ray_directions_all_groups=incident_ray_directions_all_groups,
-                group_offsets=group_offsets,
                 device=device,
             )
             # Flux on the target itself, without the margin.
@@ -947,42 +935,7 @@ class AimPointOptimizer:
                     f"Epoch: {epoch}, Loss: {loss.item():.5e}, LR: {optimizer.param_groups[indices.optimizer_param_group_0]['lr']}"
                 )
 
-            # if epoch % 2 == 0:
-            #     flux = flux_on_target / self.pixel_area
-
-            #     fig, ax = plt.subplots()
-            #     im = ax.imshow(
-            #         flux.cpu().detach(),
-            #         extent=[
-            #             -self.target_plane_dimensions[0].cpu().detach() / 2, self.target_plane_dimensions[0].cpu().detach() / 2,
-            #             -self.target_plane_dimensions[1].cpu().detach() / 2, self.target_plane_dimensions[1].cpu().detach() / 2
-            #         ],
-            #     )
-
-            #     ax.set_title(
-            #         f"Aim point optimization\n{(total_flux.sum().item() / 1000000):.3f} MW"
-            #     )
-            #     ax.set_ylabel("Target height relative to center (m)", labelpad=2.5)
-            #     ax.set_xlabel("Target width relative to center (m)", labelpad=4)
-            #     ax.set_xlim(-self.target_plane_dimensions[0].cpu().detach() / 2, self.target_plane_dimensions[0].cpu().detach() / 2)
-            #     ax.set_ylim(-self.target_plane_dimensions[1].cpu().detach() / 2, self.target_plane_dimensions[1].cpu().detach() / 2)
-
-            #     cbar = fig.colorbar(im, ax=ax)
-            #     cbar.set_label(
-            #         r"Flux density ($10^6\,\mathrm{W}/\mathrm{m}^2$)",
-            #     )
-            #     cbar.ax.yaxis.set_major_formatter(
-            #         FuncFormatter(lambda x, pos: f"{x/1e6:g}")
-            #     )
-
-            #     fig.tight_layout()
-            #     fig.savefig(f"opt_try.png", dpi=100, bbox_inches="tight")
-            #     plt.close(fig)
-
-            # Early stopping when loss did not improve for a predefined number of epochs.
-            stop = early_stopper.step(loss.item())
-
-            if stop:
+            if early_stopper.step(loss.item()):
                 log.info(f"Early stopping at epoch {epoch}.")
                 break
 
@@ -996,7 +949,7 @@ class AimPointOptimizer:
         if self.ddp_setup["is_distributed"]:
             torch.distributed.barrier()
 
-        return loss.detach().cpu(), intercept_factor, loss_history
+        return loss.detach().cpu(), intercept_factor
 
     def get_initial_aim_points(
         self,
@@ -1102,4 +1055,5 @@ class AimPointOptimizer:
         aim_points[:, :3] += (signs * offset_fraction * target_height)[
             :, None
         ] * local_target_up_axis
+
         return aim_points

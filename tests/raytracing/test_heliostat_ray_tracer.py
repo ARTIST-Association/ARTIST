@@ -6,6 +6,7 @@ import torch
 from artist.field import HeliostatField, HeliostatGroupRigidBody
 from artist.raytracing import HeliostatRayTracer
 from artist.scenario import Scenario
+from artist.scene.sun import Sun
 
 
 @pytest.fixture()
@@ -150,9 +151,11 @@ def _trace_single_heliostat(
             device=device,
         )
     if sun_covariance is not None:
-        scenario.light_sources.light_source_list[0].distribution_parameters[
-            constants.light_source_covariance
-        ] = sun_covariance
+        light_source = scenario.light_sources.light_source_list[0]
+        if isinstance(light_source, Sun):
+            light_source.distribution_parameters[constants.light_source_covariance] = (
+                sun_covariance
+            )
 
     heliostat_group = scenario.heliostat_field.heliostat_groups[0]
     heliostat_group.mirror_roughness = mirror_roughness

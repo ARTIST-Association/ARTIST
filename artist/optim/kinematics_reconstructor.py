@@ -78,7 +78,6 @@ class KinematicsReconstructor:
             | list[tuple[str, list[pathlib.Path], list[pathlib.Path]]],
         ],
         optimization_configuration: dict[str, Any],
-        case: str = "None",
         dni: float | None = None,
         reconstruction_method: str = constants.kinematics_reconstruction_raytracing,
         bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
@@ -118,7 +117,6 @@ class KinematicsReconstructor:
         self.dni = dni
         self.bitmap_resolution = bitmap_resolution.to(device)
 
-        self.case = case
         self.batch_size_outer = self.optimizer_dict[constants.batch_size_outer]
         self.validation_loss_focal_spot = FocalSpotLoss(scenario=self.scenario)
 
@@ -203,6 +201,10 @@ class KinematicsReconstructor:
             device (CUDA or CPU) based on availability and OS.
         """
         device = get_device(device=device)
+
+        # Without validation samples there is nothing to validate.
+        if data_split.target_area_indices_test.numel() == 0:
+            return torch.empty(0, device=device)
 
         heliostat_group.activate_heliostats(
             active_heliostats_mask=data_split.active_heliostats_mask_test,
@@ -470,7 +472,7 @@ class KinematicsReconstructor:
 
         loss = torch.mean(loss_per_heliostat)
 
-        return loss, loss_per_heliostat, loss_per_sample
+        return loss, loss_per_heliostat
 
     def _compute_raytracing_loss(
         self,
@@ -562,7 +564,7 @@ class KinematicsReconstructor:
 
         loss = torch.mean(loss_per_heliostat)
 
-        return loss, loss_per_heliostat, indices_for_local_rank, loss_per_sample
+        return loss, loss_per_heliostat, indices_for_local_rank
 
     def _synchronize_gradients_nested_ddp(
         self, optimizer: torch.optim.Optimizer
@@ -672,13 +674,11 @@ class KinematicsReconstructor:
             self._initialize_reconstruction_bookkeeping(device=device)
         )
 
-        data_mappings = self.data[constants.heliostat_data_mapping]
-        num_batches = (
-            len(data_mappings) + self.batch_size_outer - 1
-        ) // self.batch_size_outer
-        for i in range(0, len(data_mappings), self.batch_size_outer):
-            log.info(f"Processing batch {i}/{num_batches}")
+        data_mappings: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]] = (
+            self.data[constants.heliostat_data_mapping]
+        )
 
+        for i in range(0, len(data_mappings), self.batch_size_outer):
             batch_data = {
                 constants.data_parser: self.data[constants.data_parser],
                 constants.heliostat_data_mapping: data_mappings[
@@ -759,14 +759,12 @@ class KinematicsReconstructor:
                     ):
                         optimizer.zero_grad()
 
-                        loss, loss_per_heliostat, loss_per_sample = (
-                            self._compute_alignment_loss(
-                                heliostat_group=heliostat_group,
-                                data_split=data_split,
-                                loss_definition=loss_definition,
-                                normals_measured=normals_measured,
-                                device=device,
-                            )
+                        loss, loss_per_heliostat = self._compute_alignment_loss(
+                            heliostat_group=heliostat_group,
+                            data_split=data_split,
+                            loss_definition=loss_definition,
+                            normals_measured=normals_measured,
+                            device=device,
                         )
 
                         loss.backward()
@@ -779,24 +777,22 @@ class KinematicsReconstructor:
                         else:
                             scheduler.step()
 
-                        stop = early_stopper.step(loss.item())
-
-                        if epoch % log_step == 0 or stop:
-                            log.info(
-                                f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, LR: {optimizer.param_groups[0]['lr']}",
-                            )
-
+                        if epoch % log_step == 0:
                             with torch.no_grad():
                                 validation_loss = self._validate(
                                     heliostat_group=heliostat_group,
                                     data_split=data_split,
-                                    reduction=partial(torch.mean, dim=-1),
                                     device=device,
                                 )
+                            log.info(
+                                f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, Validation loss: {validation_loss.mean()}, LR: {optimizer.param_groups[0]['lr']}",
+                            )
 
-                        # Early stopping when loss did not improve for a predefined number of epochs.
-                        if stop:
-                            log.info(f"Early stopping at epoch {epoch}.")
+                        # Early stopping when the training loss did not improve for a predefined number of epochs.
+                        if early_stopper.step(loss.item()):
+                            log.info(
+                                f"Rank: {rank}, Early stopping at epoch {epoch}, Loss: {loss}."
+                            )
                             break
 
                         epoch += 1
@@ -819,7 +815,7 @@ class KinematicsReconstructor:
                 heliostat_group.kinematics.rotation_deviation_parameters.detach()
             )
 
-        return final_loss_per_heliostat.detach(), None
+        return final_loss_per_heliostat.detach()
 
     def _reconstruct_kinematics_flux_driven(
         self,
@@ -866,13 +862,11 @@ class KinematicsReconstructor:
             self._initialize_reconstruction_bookkeeping(device=device)
         )
 
-        data_mappings = self.data[constants.heliostat_data_mapping]
-        num_batches = (
-            len(data_mappings) + self.batch_size_outer - 1
-        ) // self.batch_size_outer
-        for i in range(0, len(data_mappings), self.batch_size_outer):
-            log.info(f"Processing batch {i}/{num_batches}")
+        data_mappings: list[tuple[str, list[pathlib.Path], list[pathlib.Path]]] = (
+            self.data[constants.heliostat_data_mapping]
+        )
 
+        for i in range(0, len(data_mappings), self.batch_size_outer):
             batch_data = {
                 constants.data_parser: self.data[constants.data_parser],
                 constants.heliostat_data_mapping: data_mappings[
@@ -884,9 +878,9 @@ class KinematicsReconstructor:
             }
 
             # Process only groups assigned to this rank.
-            for heliostat_group_index in self.ddp_setup[
-                constants.groups_to_ranks_mapping
-            ][rank]:
+            for heliostat_group_index in self.ddp_setup["groups_to_ranks_mapping"][
+                rank
+            ]:
                 heliostat_group: HeliostatGroup = (
                     self.scenario.heliostat_field.heliostat_groups[
                         heliostat_group_index
@@ -948,7 +942,6 @@ class KinematicsReconstructor:
                             loss,
                             loss_per_heliostat,
                             sample_indices_for_local_rank,
-                            loss_per_sample,
                         ) = self._compute_raytracing_loss(
                             heliostat_group=heliostat_group,
                             data_split=data_split,
@@ -967,24 +960,22 @@ class KinematicsReconstructor:
                         else:
                             scheduler.step()
 
-                        stop = early_stopper.step(loss.item())
-
-                        if epoch % log_step == 0 or stop:
-                            log.info(
-                                f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, LR: {optimizer.param_groups[0]['lr']}",
-                            )
-
+                        if epoch % log_step == 0:
                             with torch.no_grad():
                                 validation_loss = self._validate(
                                     heliostat_group=heliostat_group,
                                     data_split=data_split,
-                                    reduction=partial(torch.mean, dim=1),
                                     device=device,
                                 )
+                            log.info(
+                                f"Rank: {rank}, Epoch: {epoch}, Loss: {loss}, Validation loss: {validation_loss.mean()}, LR: {optimizer.param_groups[0]['lr']}"
+                            )
 
-                        # Early stopping when loss did not improve for a predefined number of epochs.
-                        if stop:
-                            log.info(f"Early stopping at epoch {epoch}.")
+                        # Early stopping when the training loss did not improve for a predefined number of epochs.
+                        if early_stopper.step(loss.item()):
+                            log.info(
+                                f"Rank: {rank}, Early stopping at epoch {epoch}, Loss: {loss}."
+                            )
                             break
 
                         epoch += 1

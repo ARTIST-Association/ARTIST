@@ -150,8 +150,9 @@ with setup_distributed_environment(
                 target_area_indices=target_area_indices,
                 device=device,
             )
-
-            sample_indices_for_local_rank = ray_tracer.get_sampler_indices()
+            sample_indices_for_local_rank = torch.tensor(
+                ray_tracer.distortions_sampler.rank_indices, device=device
+            )
 
             # Plot the bitmaps of each single heliostat.
             for i in range(bitmaps_per_heliostat.shape[0]):
