@@ -8,6 +8,7 @@ from .kinematics import Kinematics
 from .kinematics_rigid_body import RigidBody
 from .solar_tower import SolarTower
 from .surface import Surface
+from .tower_occlusion import TowerOcclusion
 from .tower_target_areas import TowerTargetAreas
 from .tower_target_areas_cylindrical import TowerTargetAreasCylindrical
 from .tower_target_areas_planar import TowerTargetAreasPlanar
@@ -22,6 +23,7 @@ __all__ = [
     "Kinematics",
     "RigidBody",
     "SolarTower",
+    "TowerOcclusion",
     "TowerTargetAreas",
     "TowerTargetAreasPlanar",
     "TowerTargetAreasCylindrical",

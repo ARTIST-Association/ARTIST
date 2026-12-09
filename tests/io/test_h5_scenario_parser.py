@@ -110,3 +110,56 @@ def test_load_actuator_parameters(
             device=device,
         )
     assert expected_error_message_fragment in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "stored_properties, expected, expected_warnings",
+    [
+        ({"mirror_roughness": 0.25, "mirror_reflectivity": 0.8}, (0.25, 0.8), []),
+        ({"mirror_roughness": 0.25}, (0.25, 0.935), ["mirror_reflectivity"]),
+        ({}, (1.0, 0.935), ["mirror_roughness", "mirror_reflectivity"]),
+    ],
+)
+def test_mirror_config(
+    stored_properties: dict[str, float],
+    expected: tuple[float, float],
+    expected_warnings: list[str],
+    tmp_path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    Test loading the optical mirror properties with and without stored values.
+
+    Parameters
+    ----------
+    stored_properties : dict[str, float]
+        The properties stored as attributes of the heliostats in the scenario.
+    expected : tuple[float, float]
+        The expected mirror roughness and reflectivity.
+    expected_warnings : list[str]
+        The properties for which a fallback warning is expected.
+    tmp_path : pathlib.Path
+        A temporary directory.
+    caplog : pytest.LogCaptureFixture
+        The fixture to capture logs.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    with h5py.File(tmp_path / "scenario.h5", "w") as scenario_file:
+        heliostats_config = scenario_file.create_group(constants.heliostat_key)
+        for key, value in (stored_properties or {}).items():
+            heliostats_config.attrs[key] = value
+
+    with h5py.File(tmp_path / "scenario.h5", "r") as scenario_file:
+        with caplog.at_level(logging.WARNING):
+            mirror_config = h5_scenario_parser.mirror_config(
+                scenario_file=scenario_file
+            )
+
+    assert mirror_config.mirror_roughness == pytest.approx(expected[0])
+    assert mirror_config.mirror_reflectivity == pytest.approx(expected[1])
+    for key in (constants.mirror_roughness, constants.mirror_reflectivity):
+        assert (f"No {key} defined" in caplog.text) == (key in expected_warnings)

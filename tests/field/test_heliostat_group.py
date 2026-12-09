@@ -34,7 +34,7 @@ def heliostat_group(device: torch.device) -> HeliostatGroupRigidBody:
         canting=torch.rand((3, 4, 2, 4), device=device),
         facet_translations=torch.rand((3, 4, 4), device=device),
         initial_orientations=torch.tensor(
-            [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            [[0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0]],
             device=device,
         ),
         nurbs_control_points=torch.empty((3, 4, 10, 10, 4), device=device),
@@ -139,7 +139,7 @@ def test_abstract_align(
         canting=torch.rand((3, 4, 2, 4), device=device),
         facet_translations=torch.rand((3, 4, 4), device=device),
         initial_orientations=torch.tensor(
-            [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            [[0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0]],
             device=device,
         ),
         nurbs_control_points=torch.empty((3, 4, 10, 10, 4), device=device),

@@ -456,7 +456,14 @@ class AngleLoss(Loss):
         """
         prediction = torch.nn.functional.normalize(prediction[:, :3])
         ground_truth = torch.nn.functional.normalize(ground_truth[:, :3])
-        return torch.acos((prediction * ground_truth).sum(dim=-1).clamp(-1.0, 1.0))
+
+        cross = torch.linalg.vector_norm(
+            torch.linalg.cross(prediction, ground_truth),
+            dim=-1,
+        )
+        dot = (prediction * ground_truth).sum(dim=-1)
+
+        return torch.atan2(cross, dot)
 
 
 class CosineSimilarityLoss(Loss):
@@ -504,6 +511,87 @@ class CosineSimilarityLoss(Loss):
             Shape is ``[number_of_samples]``.
         """
         return 1.0 - self.loss_function(prediction, ground_truth)
+
+
+class NormalizedL1(Loss):
+    """
+    A loss defined as the normalized L1 error between the prediction and ground truth.
+
+    Attributes
+    ----------
+    loss_function : torch.nn.Module
+        A torch module implementing a loss.
+
+    See Also
+    --------
+    :class:`Loss` : Reference to the parent class.
+    """
+
+    def __init__(self) -> None:
+        """Initialize the normalized L1 loss."""
+        super().__init__(loss_function=None)
+
+    def __call__(
+        self,
+        prediction: torch.Tensor,
+        ground_truth: torch.Tensor,
+        **kwargs: Any,
+    ) -> torch.Tensor:
+        r"""
+        Compute the L1 error between the normalized prediction and ground truth distributions.
+
+        Parameters
+        ----------
+        prediction : torch.Tensor
+            The predicted flux distributions.
+            Shape is ``[number_of_samples, bitmap_resolution_e, bitmap_resolution_u]``.
+        ground_truth : torch.Tensor
+            The ground truth flux distributions.
+            Shape is ``[number_of_samples, bitmap_resolution_e, bitmap_resolution_u]``.
+        \*\*kwargs : Any
+            Keyword arguments.
+
+        Raises
+        ------
+        ValueError
+            If expected keyword arguments are not passed.
+
+        Returns
+        -------
+        torch.Tensor
+            The summed loss reduced along the specified dimensions.
+            Shape is ``[number_of_samples]``.
+        """
+        expected_kwargs = ["reduction_dimensions"]
+        for key in expected_kwargs:
+            if key not in kwargs:
+                raise ValueError(
+                    f"The normalized L1 loss expects '{key}' as keyword argument. "
+                    f"Please add this argument."
+                )
+
+        eps = 1e-12
+        ground_truth_distributions = torch.nn.functional.normalize(
+            ground_truth,
+            p=1,
+            dim=(indices.batched_bitmap_e, indices.batched_bitmap_u),
+            eps=eps,
+        )
+        predicted_distributions = torch.nn.functional.normalize(
+            prediction,
+            p=1,
+            dim=(indices.batched_bitmap_e, indices.batched_bitmap_u),
+            eps=eps,
+        )
+
+        reduction_dimensions = kwargs["reduction_dimensions"]
+        l1_losses = torch.abs(
+            (predicted_distributions - ground_truth_distributions)
+        ).sum(dim=reduction_dimensions) / ground_truth_distributions.sum(
+            dim=reduction_dimensions
+        )
+
+        return l1_losses
 
 
 def reduce_loss_per_sample(

@@ -171,10 +171,10 @@ def kinematics_model_ideal_1(
             [0.0, -1.0, 0.0, 0.0],
             [0.0, -1.0, 0.0, 0.0],
             [0.0, -1.0, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
         ],
         device=device,
     )
@@ -222,7 +222,7 @@ def kinematics_model_ideal_2(
         device=device,
     )
     initial_orientations = torch.tensor(
-        [[0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+        [[0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0]],
         device=device,
     )
 
@@ -1202,3 +1202,213 @@ def test_motor_positions_to_orientations(
     torch.testing.assert_close(
         orientation_matrix, expected.to(device), atol=5e-4, rtol=5e-4
     )
+
+
+def _rigid_body_with_mounts(
+    initial_orientations: torch.Tensor, device: torch.device
+) -> RigidBody:
+    """
+    Create an ideal rigid body kinematics at the origin with the given mount directions and no deviations.
+
+    Parameters
+    ----------
+    initial_orientations : torch.Tensor
+        The initial orientations (mount directions) of the heliostats.
+        Shape is ``[number_of_heliostats, 4]``.
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Returns
+    -------
+    RigidBody
+        The kinematics with all heliostats activated.
+    """
+    number_of_heliostats = initial_orientations.shape[0]
+    actuator_parameters_non_optimizable = torch.zeros(
+        (number_of_heliostats, 4, 2), device=device
+    )
+    actuator_parameters_non_optimizable[:, 0, :] = 1
+    actuator_parameters_non_optimizable[:, 1, 1] = 1
+    actuator_parameters_non_optimizable[:, 2, :] = -torch.pi
+    actuator_parameters_non_optimizable[:, 3, :] = torch.pi
+
+    kinematics = RigidBody(
+        number_of_heliostats=number_of_heliostats,
+        heliostat_positions=torch.tensor([[0.0, 0.0, 0.0, 1.0]], device=device).expand(
+            number_of_heliostats, 4
+        ),
+        initial_orientations=initial_orientations.to(device),
+        translation_deviation_parameters=torch.zeros(
+            (number_of_heliostats, 9), device=device
+        ),
+        rotation_deviation_parameters=torch.zeros(
+            (number_of_heliostats, 4), device=device
+        ),
+        actuator_parameters_non_optimizable=actuator_parameters_non_optimizable,
+        device=device,
+    )
+    _activate_all_heliostats_for_test(kinematics, device)
+    return kinematics
+
+
+def test_vertical_initial_orientation_is_rejected(device: torch.device) -> None:
+    """
+    Test that initial orientations without a horizontal component are rejected.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    with pytest.raises(ValueError) as exc_info:
+        _rigid_body_with_mounts(
+            torch.tensor([[0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]), device
+        )
+    assert "Initial orientations need a non-zero horizontal" in str(exc_info.value)
+
+
+def test_mounting_rotations(device: torch.device) -> None:
+    """
+    Test that the mounting rotations are proper rotations about the up axis mapping south onto the mount direction.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    mounts = torch.tensor(
+        [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [-2.0, -1.0, 0.7, 0.0],
+        ],
+        device=device,
+    )
+    rotations = RigidBody._mounting_rotations(mounts)
+
+    # South mount is the identity, i.e., the existing north mount behaves as before.
+    torch.testing.assert_close(rotations[0], torch.eye(4, device=device))
+
+    # Proper rotations about the up axis.
+    torch.testing.assert_close(
+        rotations @ rotations.transpose(-1, -2),
+        torch.eye(4, device=device).expand_as(rotations),
+    )
+    torch.testing.assert_close(
+        torch.linalg.det(rotations), torch.ones(len(mounts), device=device)
+    )
+    up = torch.tensor([0.0, 0.0, 1.0, 0.0], device=device)
+    torch.testing.assert_close(rotations @ up, up.expand(len(mounts), 4))
+
+    # The local south direction is mapped onto the horizontal part of the mount direction.
+    south = torch.tensor([0.0, -1.0, 0.0, 0.0], device=device)
+    horizontal = mounts.clone()
+    horizontal[:, 2] = 0.0
+    horizontal = torch.nn.functional.normalize(horizontal, dim=-1)
+    torch.testing.assert_close(rotations @ south, horizontal)
+
+
+def test_forward_kinematics_rotates_with_mount(device: torch.device) -> None:
+    """
+    Test that the same motor positions yield orientations rotated by the mounting rotation.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    mounts = torch.tensor(
+        [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [-2.0, -1.0, 0.7, 0.0],
+        ],
+        device=device,
+    )
+    kinematics = _rigid_body_with_mounts(mounts, device)
+    motor_positions = torch.tensor([[0.3, -0.4]], device=device).expand(len(mounts), 2)
+
+    orientations = kinematics.motor_positions_to_orientations(
+        motor_positions=motor_positions, device=device
+    )
+    expected = RigidBody._mounting_rotations(mounts) @ orientations[0]
+
+    torch.testing.assert_close(orientations, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_inverse_kinematics_with_rotated_mounts(device: torch.device) -> None:
+    """
+    Test that heliostats with arbitrary mount directions reflect the light onto the aim point.
+
+    The resulting surface normal must be the bisector of the direction to the sun and the direction to the aim
+    point, independent of the mount direction.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    mounts = torch.tensor(
+        [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [-2.0, -1.0, 0.7, 0.0],
+        ],
+        device=device,
+    )
+    number_of_heliostats = len(mounts)
+    kinematics = _rigid_body_with_mounts(mounts, device)
+    aim_points = torch.tensor([[3.0, -40.0, 30.0, 1.0]], device=device).expand(
+        number_of_heliostats, 4
+    )
+    incident_ray_directions = torch.nn.functional.normalize(
+        torch.tensor([[0.2, 0.6, -0.5, 0.0]], device=device), dim=-1
+    ).expand(number_of_heliostats, 4)
+
+    orientations = kinematics.incident_ray_directions_to_orientations(
+        incident_ray_directions=incident_ray_directions,
+        aim_points=aim_points,
+        device=device,
+    )
+
+    surface_normals = orientations @ torch.tensor([0.0, 0.0, 1.0, 0.0], device=device)
+    concentrator_origins = orientations @ torch.tensor(
+        [0.0, 0.0, 0.0, 1.0], device=device
+    )
+    to_aim_point = torch.nn.functional.normalize(
+        aim_points[:, :3] - concentrator_origins[:, :3], dim=-1
+    )
+    expected_normals = torch.nn.functional.normalize(
+        to_aim_point - incident_ray_directions[:, :3], dim=-1
+    )
+
+    torch.testing.assert_close(
+        surface_normals[:, :3], expected_normals, atol=1e-4, rtol=1e-4
+    )
+    assert torch.all(kinematics.active_motor_positions.abs() <= torch.pi)

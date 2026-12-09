@@ -5,9 +5,33 @@ import pytest
 import torch
 
 from artist import ARTIST_ROOT
+from artist.field.tower_occlusion import TowerOcclusion
 from artist.geometry import transforms
 from artist.raytracing import HeliostatRayTracer, blocking
 from artist.scenario import Scenario
+
+
+def create_tower_occlusion(device: torch.device) -> TowerOcclusion:
+    """
+    Create a single rectangular tower occlusion primitive.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Returns
+    -------
+    TowerOcclusion
+        The tower occlusion.
+    """
+    return TowerOcclusion.from_rectangle(
+        centers=torch.tensor([[0.0, 0.0, 0.0, 1.0]], device=device),
+        widths=torch.tensor([8.0], device=device),
+        bottoms=torch.tensor([-5.0], device=device),
+        tops=torch.tensor([60.0], device=device),
+        normals=torch.tensor([[0.0, 1.0, 0.0, 0.0]], device=device),
+    )
 
 
 @pytest.fixture
@@ -75,96 +99,6 @@ def surface_rotated_and_translated(surface_at_origin: torch.Tensor) -> torch.Ten
     transformed_surface = surface_at_origin @ transform
 
     return transformed_surface
-
-
-@pytest.mark.parametrize(
-    "surface, transformed_surface, expected",
-    [
-        (
-            "surface_at_origin",
-            "surface_at_origin",
-            [
-                torch.tensor(
-                    [
-                        [
-                            [-1.0000, -0.5000, 0.0000, 1.0000],
-                            [-1.0000, 0.5000, 0.0000, 1.0000],
-                            [1.0000, 0.5000, 0.0000, 1.0000],
-                            [1.0000, -0.5000, 0.0000, 1.0000],
-                        ]
-                    ]
-                ),
-                torch.tensor([[[0.0, 1.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]]]),
-                torch.tensor([[0.0, 0.0, -1.0, 0.0]]),
-            ],
-        ),
-        (
-            "surface_at_origin",
-            "surface_rotated_and_translated",
-            [
-                torch.tensor(
-                    [
-                        [
-                            [1.2781, 2.8035, -0.0828, 1.0000],
-                            [1.2781, 3.6811, -0.5622, 1.0000],
-                            [3.2382, 3.4906, -0.9109, 1.0000],
-                            [3.2382, 2.6130, -0.4315, 1.0000],
-                        ]
-                    ]
-                ),
-                torch.tensor(
-                    [
-                        [
-                            [0.0000, 0.8776, -0.4794, 0.0000],
-                            [1.9601, -0.1905, -0.3487, 0.0000],
-                        ]
-                    ]
-                ),
-                torch.tensor([[-0.1987, -0.4699, -0.8601, 0.0]]),
-            ],
-        ),
-    ],
-)
-def test_create_blocking_primitives_rectangle(
-    surface: str,
-    transformed_surface: str,
-    expected: list[torch.Tensor],
-    request: pytest.FixtureRequest,
-    device: torch.device,
-) -> None:
-    """
-    Test that the creation of blocking primitives works as desired.
-
-    Parameters
-    ----------
-    surface : str
-        Name of the fixture providing the blocking surface.
-    transformed_surface : str
-        Name of the fixture providing the active (transformed) surface.
-    expected : list[torch.Tensor]
-        The expected tensors.
-    request : pytest.FixtureRequest
-        The pytest fixture used to consider different test cases.
-    device : torch.device
-        The device on which to initialize tensors.
-
-    Raises
-    ------
-    AssertionError
-        If test does not complete as expected.
-    """
-    blocking_surface_points = request.getfixturevalue(surface)
-    active_surface_points = request.getfixturevalue(transformed_surface)
-
-    corners, spans, normals = blocking.create_blocking_primitives_rectangle(
-        blocking_heliostats_surface_points=blocking_surface_points.to(device),
-        blocking_heliostats_active_surface_points=active_surface_points.to(device),
-        device=device,
-    )
-
-    torch.testing.assert_close(corners, expected[0].to(device), atol=5e-4, rtol=5e-4)
-    torch.testing.assert_close(spans, expected[1].to(device), atol=5e-4, rtol=5e-4)
-    torch.testing.assert_close(normals, expected[2].to(device), atol=5e-4, rtol=5e-4)
 
 
 @pytest.fixture
@@ -323,8 +257,8 @@ def test_create_blocking_primitives_rectangles_by_index(
     """
     active_surface_points = request.getfixturevalue(surface)
 
-    corners, spans, normals = blocking.create_blocking_primitives_rectangles_by_index(
-        blocking_heliostats_active_surface_points=active_surface_points.to(device),
+    corners, spans, normals = blocking.create_heliostat_occlusion_primitives(
+        surface_points=active_surface_points.to(device),
         device=device,
     )
 
@@ -359,9 +293,11 @@ def test_blocking_integration(device: torch.device) -> None:
             scenario_file=scenario_file,
             device=device,
         )
+        scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
+        scenario.solar_tower.tower_occlusion = create_tower_occlusion(device=device)
 
     incident_ray_direction = torch.nn.functional.normalize(
-        torch.tensor([0.0, 1.0, 0.0, 0.0], device=device), dim=-1
+        torch.tensor([1.0, 1.0, 0.0, 0.0], device=device), dim=-1
     )
 
     heliostat_group = scenario.heliostat_field.heliostat_groups[0]
@@ -402,11 +338,12 @@ def test_blocking_integration(device: torch.device) -> None:
     ray_tracer = HeliostatRayTracer(
         scenario=scenario,
         heliostat_group=heliostat_group,
-        blocking_active=True,
+        occlusion_active=True,
         batch_size=10,
+        device=device,
     )
 
-    bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+    bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
         incident_ray_directions=incident_ray_directions,
         active_heliostats_mask=active_heliostats_mask,
         target_area_indices=target_area_indices,
@@ -450,11 +387,13 @@ def test_ray_extinction(device: torch.device) -> None:
             scenario_file=scenario_file,
             device=device,
         )
+        scenario.heliostat_field.construct_heliostat_field_lbvh(device=device)
+        scenario.solar_tower.tower_occlusion = create_tower_occlusion(device=device)
 
     heliostat_group = scenario.heliostat_field.heliostat_groups[0]
 
     heliostat_target_light_source_mapping = [
-        ("heliostat_2", "target_0", torch.tensor([0.0, 1.0, 0.0, 0.0], device=device)),
+        ("heliostat_5", "target_0", torch.tensor([0.0, 1.0, 0.0, 0.0], device=device)),
     ]
     (
         active_heliostats_mask,
@@ -484,13 +423,14 @@ def test_ray_extinction(device: torch.device) -> None:
     ray_tracer = HeliostatRayTracer(
         scenario=scenario,
         heliostat_group=heliostat_group,
-        blocking_active=True,
+        occlusion_active=True,
         batch_size=10,
+        device=device,
     )
 
     ray_extinction_factor = 0.9
 
-    bitmaps_per_heliostat_no_extinction, _, _, _ = ray_tracer.trace_rays(
+    bitmaps_per_heliostat_no_extinction, _ = ray_tracer.trace_rays(
         incident_ray_directions=incident_ray_directions,
         active_heliostats_mask=active_heliostats_mask,
         target_area_indices=target_area_indices,
@@ -498,7 +438,7 @@ def test_ray_extinction(device: torch.device) -> None:
         device=device,
     )
 
-    bitmaps_per_heliostat_extinction, _, _, _ = ray_tracer.trace_rays(
+    bitmaps_per_heliostat_extinction, _ = ray_tracer.trace_rays(
         incident_ray_directions=incident_ray_directions,
         active_heliostats_mask=active_heliostats_mask,
         target_area_indices=target_area_indices,
@@ -526,3 +466,66 @@ def test_ray_extinction(device: torch.device) -> None:
         atol=5e-1,
         rtol=5e-1,
     )
+
+
+def test_soft_ray_occlusion_mask_primitive_batches(device: torch.device) -> None:
+    """
+    Test that processing the primitives in several batches gives the same occlusion as a single batch.
+
+    Parameters
+    ----------
+    device : torch.device
+        The device on which to initialize tensors.
+
+    Raises
+    ------
+    AssertionError
+        If test does not complete as expected.
+    """
+    # Three unit squares in planes z = 1, 2, 3 above the origin, the first one shifted out of the ray path.
+    corners = torch.tensor(
+        [
+            [
+                [x, -0.5, z, 1.0],
+                [x + 1.0, -0.5, z, 1.0],
+                [x + 1.0, 0.5, z, 1.0],
+                [x, 0.5, z, 1.0],
+            ]
+            for x, z in ((5.0, 1.0), (-0.5, 2.0), (-0.5, 3.0))
+        ],
+        device=device,
+    )
+    spans = torch.tensor(
+        [[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]]] * 3, device=device
+    )
+    normals = torch.tensor([[0.0, 0.0, -1.0, 0.0]] * 3, device=device)
+    # One heliostat, two rays, two surface points: rays going up are blocked, rays going down are not.
+    ray_origins = torch.tensor(
+        [[[0.0, 0.0, 0.0, 1.0], [0.1, 0.1, 0.0, 1.0]]], device=device
+    )
+    ray_directions = torch.tensor(
+        [
+            [
+                [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                [[0.0, 0.0, -1.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
+            ]
+        ],
+        device=device,
+    )
+
+    masks = [
+        blocking.soft_ray_occlusion_mask(
+            ray_origins=ray_origins,
+            ray_directions=ray_directions,
+            primitives_corners=corners,
+            primitives_spans=spans,
+            primitives_normals=normals,
+            primitive_batch_size=primitive_batch_size,
+        )
+        for primitive_batch_size in (32, 1, 2)
+    ]
+
+    torch.testing.assert_close(masks[1], masks[0])
+    torch.testing.assert_close(masks[2], masks[0])
+    assert torch.all(masks[0][0, 0] > 0.99)
+    assert torch.all(masks[0][0, 1] < 0.01)

@@ -24,13 +24,14 @@ class RigidBody(Kinematics):
         The positions of all heliostats.
         Shape is ``[number_of_heliostats, 4]``.
     initial_orientations : torch.Tensor
-        The initial orientation offsets of all heliostats.
+        The facing directions of the heliostat mounts in the world frame, i.e., the mirror normals in the reference
+        pose (all joint angles zero). Only the horizontal part is used, it defines the mounting rotation.
         Shape is ``[number_of_heliostats, 4]``.
     translation_deviation_parameters : torch.Tensor
-        Kinematics translation deviation parameter.
+        Kinematics translation deviation parameters, given in the heliostat-local frame.
         Shape is ``[number_of_heliostats, 9]``.
     rotation_deviation_parameters : torch.Tensor
-        Kinematics rotation deviation parameter.
+        Kinematics rotation deviation parameters, given in the heliostat-local frame.
         Shape is ``[number_of_heliostats, 4]``.
     number_of_active_heliostats : int
         The number of active heliostats.
@@ -38,24 +39,26 @@ class RigidBody(Kinematics):
         The positions of all active heliostats.
         Shape is ``[number_of_active_heliostats, 4]``.
     active_initial_orientations : torch.Tensor
-        The initial orientations of all active heliostats.
+        The facing directions of the mounts of all active heliostats in the world frame.
         Shape is ``[number_of_active_heliostats, 4]``.
-    translation_deviation_parameters : torch.Tensor
-        Kinematics translation deviation parameter of all active heliostats.
+    active_translation_deviation_parameters : torch.Tensor
+        Kinematics translation deviation parameters of all active heliostats.
         Shape is ``[number_of_active_heliostats, 9]``.
-    rotation_deviation_parameters : torch.Tensor
-        Kinematics rotation deviation parameter of all active heliostats.
+    active_rotation_deviation_parameters : torch.Tensor
+        Kinematics rotation deviation parameters of all active heliostats.
         Shape is ``[number_of_active_heliostats, 4]``.
     active_motor_positions : torch.Tensor
         The motor positions of active heliostats.
         Shape is ``[number_of_active_heliostats, 2]``.
     actuators : Actuators
         The actuators used in the kinematics.
-    kinematics_standard_orientation : torch.Tensor
-        Standard orientation of the kinematics system: south (0, -1, 0, 0) in homogeneous ENU.
+    reference_normal : torch.Tensor
+        The mirror normal in the reference pose, given in the heliostat-local frame: south (0, -1, 0, 0)
+        in homogeneous ENU.
         Shape is ``[4]``.
-    initial_orientation_offsets : torch.Tensor
-        Rotation matrix to account for the initial orientation offset between surface mesh and kinematics system.
+    surface_to_reference_rotation : torch.Tensor
+        Constant rotation that turns the flat sampled surface (normals pointing up) into the reference pose of the
+        kinematics (normals pointing along ``reference_normal``). Identical for all heliostats.
         Shape is ``[1, 4, 4]``.
     homogeneous_origin : torch.Tensor
         Origin point in 4x4 homogeneous transform matrices.
@@ -90,28 +93,57 @@ class RigidBody(Kinematics):
         The rigid body kinematics determines transformation matrices that are applied to the heliostat surfaces in order to
         align them. The heliostats then reflect the incoming light according to the provided aim points. The rigid body
         kinematics works for heliostats equipped with two actuators that turn the heliostat surfaces.
-        Furthermore, initial orientation offsets and deviation parameters determine the specific behavior of the kinematics.
+        Furthermore, the initial orientations (mounting directions) and deviation parameters determine the specific
+        behavior of the kinematics.
+
+        Two coordinate frames are used, both in east-north-up (ENU) coordinates:
+
+        - The world frame is the frame of the heliostat field (positions, aim points, incident ray directions).
+        - The heliostat-local frame is attached to the mount of each heliostat. Its origin is the heliostat position,
+          its up axis is the world up axis, and it is rotated about the up axis so that its south direction points
+          along the horizontal part of the heliostat's initial orientation. The kinematics model (joint axes, reference
+          normal, deviation parameters) is formulated in this frame. For a heliostat with initial orientation
+          (0, -1, 0), the heliostat-local frame and the world frame only differ by the translation to the heliostat position.
+
+        A surface point given on the flat sampled surface is transformed into the world frame by the chain
+
+            M = T(position) @ R_mount @ J_1(θ1) @ J_2(θ2) @ T(concentrator) @ R_surface_to_reference
+
+        where, read from right to left,
+
+        - R_surface_to_reference (``surface_to_reference_rotation``) turns the flat surface (normals up) into the
+          reference pose (normals along ``reference_normal``, i.e., south in the heliostat-local frame),
+        - T(concentrator) is the concentrator translation deviation,
+        - J_2(θ2) = R_e(τ2e) @ R_n(τ2n) @ T(second joint deviations) @ R_u(θ2) is the second joint,
+        - J_1(θ1) = R_n(τ1n) @ R_u(τ1u) @ T(first joint deviations) @ R_e(θ1) is the first joint,
+        - R_mount (``_mounting_rotations``) rotates the heliostat-local frame about the up axis into the world frame,
+        - T(position) translates to the heliostat position in the world frame.
+
+        The inverse kinematics first rotates the desired normal from the world frame into the heliostat-local frame
+        with R_mount^T and then solves for θ1 and θ2 there.
 
         The kinematics deviations are split into translation and rotation parameters. There are three translation parameters
         for each joint and for the concentrator. One translation deviation in the east, north and up direction respectively.
         For joint one and two there are also rotation deviations. For joint one in the north and up direction and for joint
-        two in the east and north direction.
+        two in the east and north direction. All deviations are given in the heliostat-local frame, so they rotate together
+        with the mount.
 
         Parameters
         ----------
         number_of_heliostats : int
             The number of heliostats using this rigid body kinematics.
         heliostat_positions : torch.Tensor
-            The positions of all heliostats.
+            The positions of all heliostats in the world frame.
             Shape is ``[number_of_heliostats, 4]``.
         initial_orientations : torch.Tensor
-            The initial orientation offsets of all heliostats.
+            The facing directions of the heliostat mounts in the world frame, i.e., the mirror normals in the reference
+            pose (all joint angles zero). Only the horizontal part is used; it must be non-zero.
             Shape is ``[number_of_heliostats, 4]``.
         translation_deviation_parameters : torch.Tensor
-            Kinematics translation deviation parameter.
+            Kinematics translation deviation parameters, given in the heliostat-local frame.
             Shape is ``[number_of_heliostats, 9]``.
         rotation_deviation_parameters : torch.Tensor
-            Kinematics rotation deviation parameter.
+            Kinematics rotation deviation parameters, given in the heliostat-local frame.
             Shape is ``[number_of_heliostats, 4]``.
         actuator_parameters_non_optimizable : torch.Tensor
             The non-optimizable actuator parameters.
@@ -172,18 +204,18 @@ class RigidBody(Kinematics):
         )
 
         # The surface points and normals are always sampled from a model (converted NURBS from deflectometry or ideal NURBS) that lays
-        # flat on the ground, i.e., the surface normals are pointing upwards [0.0, 0.0, 1.0]. Since the kinematics in ARTIST expects the
-        # points and normals to be initially oriented to the south, an extra rotation needs to be applied. The orientations of the
-        # two systems are defined here.
-        self.kinematics_standard_orientation = torch.tensor(
-            [0.0, -1.0, 0.0, 0.0], device=device
+        # flat on the ground, i.e., the surface normals are pointing upwards [0.0, 0.0, 1.0]. The kinematics model below is formulated
+        # in a heliostat-local frame in which the mirror normal in the reference pose points south (0, -1, 0). The flat surface is
+        # therefore first rotated into this local reference pose. This offset is the same for every heliostat.
+        self.reference_normal = torch.tensor([0.0, -1.0, 0.0, 0.0], device=device)
+        sampled_surface_orientation = torch.tensor(
+            [[0.0, 0.0, 1.0, 0.0]], device=device
         )
-        sampled_surface_orientation = torch.tensor([0.0, 0.0, 1.0, 0.0], device=device)
         east_angles, north_angles, up_angles = rotations.decompose_rotations(
-            initial_vector=sampled_surface_orientation[None, :],
-            target_vector=self.kinematics_standard_orientation,
+            initial_vector=sampled_surface_orientation,
+            target_vector=self.reference_normal[None],
         )
-        self.initial_orientation_offsets = (
+        self.surface_to_reference_rotation = (
             transforms.rotate_e(e=east_angles, device=device)
             @ transforms.rotate_n(n=north_angles, device=device)
             @ transforms.rotate_u(u=up_angles, device=device)
@@ -191,15 +223,70 @@ class RigidBody(Kinematics):
 
         self.homogeneous_origin = torch.tensor([0.0, 0.0, 0.0, 1.0], device=device)
 
+        # Heliostats whose initial orientation is not south are modeled as heliostats whose whole mount (both joint axes,
+        # the reference normal and the deviation parameters) is rotated about the up axis, so that the south direction of
+        # the heliostat-local frame points along the horizontal part of the initial orientation. A heliostat with initial
+        # orientation (0, -1, 0) gets the identity, i.e., the behavior for the existing north field is unchanged.
+        horizontal_norm = torch.linalg.norm(
+            initial_orientations[:, [indices.e, indices.n]], dim=-1
+        )
+        if torch.any(horizontal_norm < 1e-6):
+            raise ValueError(
+                "Initial orientations need a non-zero horizontal (east/north) component to define the mounting rotation."
+            )
+
+    @staticmethod
+    def _mounting_rotations(
+        initial_orientations: torch.Tensor, epsilon: float = 1e-8
+    ) -> torch.Tensor:
+        """
+        Compute the mounting rotations from the heliostat-local frame into the world frame.
+
+        The mounting rotation is a rotation about the up axis that maps the south direction of the heliostat-local
+        frame onto the horizontal part of the initial orientation. Only the horizontal (east, north) part of the
+        initial orientations is used.
+
+        Parameters
+        ----------
+        initial_orientations : torch.Tensor
+            The facing directions of the heliostat mounts in the world frame.
+            Shape is ``[number_of_heliostats, 4]``.
+        epsilon : float
+            Small value to avoid divisions by zero (default is 1e-8).
+
+        Returns
+        -------
+        torch.Tensor
+            The mounting rotations as homogeneous matrices.
+            Shape is ``[number_of_heliostats, 4, 4]``.
+        """
+        horizontal = torch.nn.functional.normalize(
+            initial_orientations[:, [indices.e, indices.n]], p=2, dim=-1, eps=epsilon
+        )
+        d_e = horizontal[:, 0]
+        d_n = horizontal[:, 1]
+        zeros = torch.zeros_like(d_e)
+        ones = torch.ones_like(d_e)
+        return torch.stack(
+            [
+                torch.stack([-d_n, -d_e, zeros, zeros], dim=-1),
+                torch.stack([d_e, -d_n, zeros, zeros], dim=-1),
+                torch.stack([zeros, zeros, ones, zeros], dim=-1),
+                torch.stack([zeros, zeros, zeros, ones], dim=-1),
+            ],
+            dim=-2,
+        )
+
     def _compute_orientations_from_motor_positions(
         self,
         motor_positions: torch.Tensor,
         device: torch.device | None = None,
     ) -> torch.Tensor:
         """
-        Compute orientation matrices from given motor positions without initial orientation offsets.
+        Compute orientation matrices from given motor positions without the surface-to-reference rotation.
 
-        This is the forward kinematics.
+        This is the forward kinematics. The returned matrices map from the reference pose in the heliostat-local
+        frame into the world frame, i.e., ``T(position) @ R_mount @ J_1(θ1) @ J_2(θ2) @ T(concentrator)``.
 
         Parameters
         ----------
@@ -224,15 +311,14 @@ class RigidBody(Kinematics):
             device=device,
         )
 
-        initial_orientations = torch.eye(4, device=device)[None]
-
-        # Account for positions.
-        initial_orientations = initial_orientations @ transforms.translate_enu(
+        # Base transforms from the heliostat-local frame into the world frame: translation to the heliostat
+        # position and mounting rotation (rotates the whole kinematic chain about the up axis).
+        base_transforms = transforms.translate_enu(
             e=self.active_heliostat_positions[:, indices.e],
             n=self.active_heliostat_positions[:, indices.n],
             u=self.active_heliostat_positions[:, indices.u],
             device=device,
-        )
+        ) @ self._mounting_rotations(self.active_initial_orientations)
 
         joint_rotations = torch.zeros(
             (
@@ -304,7 +390,7 @@ class RigidBody(Kinematics):
         )
 
         orientations = (
-            initial_orientations
+            base_transforms
             @ joint_rotations[:, indices.first_joint_index]
             @ joint_rotations[:, indices.second_joint_index]
             @ transforms.translate_enu(
@@ -364,11 +450,19 @@ class RigidBody(Kinematics):
         # n                     : normal
         # R                     : rotation matrices
         # τ1n, τ1u, τ2e, τ2n    : rotation_deviations for both axes
-        # ref                   : reference direction of the kinematics system (0,-1,0) ENU
+        # ref                   : reference normal in the heliostat-local frame (0,-1,0) ENU
         # θ1, θ2                : first_joint_angle, second_joint_angle
         #
         # This is inverted in the following, where
         # θ1 and θ2 are the two unknowns of this inverse problem we want to find out.
+        #
+        # The model above lives in the heliostat-local frame. The world normal is n_world = R_mount * n with the
+        # mounting rotation R_mount, so the desired world normal is first rotated into the heliostat-local frame:
+        # n = R_mount^T * n_world.
+        normals = (
+            self._mounting_rotations(self.active_initial_orientations).transpose(-1, -2)
+            @ normals[:, :, None]
+        )[:, :, indices.squeeze_index]
 
         first_rotation_axis_deviations = transforms.rotate_n(
             n=self.active_rotation_deviation_parameters[:, indices.first_joint_tilt_n],
@@ -438,7 +532,7 @@ class RigidBody(Kinematics):
         v_1 = (
             second_rotation_axis_deviations
             @ transforms.rotate_u(second_joint_angle_1, device=device)
-            @ self.kinematics_standard_orientation
+            @ self.reference_normal
         )
         first_joint_angle_1 = torch.atan2(
             v_1[:, indices.n] * normal_after_first_deviation[:, indices.u]
@@ -449,7 +543,7 @@ class RigidBody(Kinematics):
         v_2 = (
             second_rotation_axis_deviations
             @ transforms.rotate_u(second_joint_angle_2, device=device)
-            @ self.kinematics_standard_orientation
+            @ self.reference_normal
         )
         first_joint_angle_2 = torch.atan2(
             v_2[:, indices.n] * normal_after_first_deviation[:, indices.u]
@@ -476,33 +570,40 @@ class RigidBody(Kinematics):
             device=device,
         )
 
-        # Determine valid solution. Prefer motor_positions_1 when valid, otherwise use motor_positions_2.
         min_pos = self.actuators.active_non_optimizable_parameters[
             :, indices.actuator_min_motor_position
         ]
         max_pos = self.actuators.active_non_optimizable_parameters[
             :, indices.actuator_max_motor_position
         ]
-        valid_1 = (motor_positions_1 >= min_pos) & (motor_positions_1 <= max_pos)
-        valid_2 = (motor_positions_2 >= min_pos) & (motor_positions_2 <= max_pos)
 
-        solution_1_valid = valid_1.all(dim=1)
-        solution_2_valid = valid_2.all(dim=1)
+        violation_1 = (
+            torch.relu(min_pos - motor_positions_1)
+            + torch.relu(motor_positions_1 - max_pos)
+        ).sum(dim=1)
+        violation_2 = (
+            torch.relu(min_pos - motor_positions_2)
+            + torch.relu(motor_positions_2 - max_pos)
+        ).sum(dim=1)
 
-        # Detect active heliostats where neither solution works.
-        invalid_rows = torch.nonzero(~(solution_1_valid | solution_2_valid))[
+        # Prefer the solution that violates the limits less. If both are equally valid
+        # (usually both 0), prefer the non-flipped branch with the smaller second joint angle.
+        choose_1 = (violation_1 < violation_2) | (
+            (violation_1 == violation_2)
+            & (second_joint_angle_1.abs() <= second_joint_angle_2.abs())
+        )
+
+        invalid_rows = torch.nonzero(torch.minimum(violation_1, violation_2) > 0)[
             :, indices.squeeze_index
         ]
-
         if invalid_rows.numel() > 0:
             log.warning(
-                f"No valid motor position combination for active heliostat number(s): {invalid_rows.tolist()}."
+                f"No motor position combination within limits for active heliostat number(s): "
+                f"{invalid_rows.tolist()}. Using the solution closest to the limits."
             )
 
         motor_positions = torch.where(
-            solution_1_valid[:, None],
-            motor_positions_1,
-            motor_positions_2,
+            choose_1[:, None], motor_positions_1, motor_positions_2
         )
 
         return motor_positions
@@ -535,7 +636,7 @@ class RigidBody(Kinematics):
             motor_positions=motor_positions, device=device
         )
 
-        return orientations @ self.initial_orientation_offsets
+        return orientations @ self.surface_to_reference_rotation
 
     def incident_ray_directions_to_orientations(
         self,
@@ -582,15 +683,16 @@ class RigidBody(Kinematics):
         )
         last_iteration_loss = None
 
-        for _ in range(max_num_iterations):
-            # Forward kinematics to get orientation from initial motor positions.
-            orientations = self._compute_orientations_from_motor_positions(
-                motor_positions=motor_positions,
-                device=device,
-            )
+        # Forward kinematics to get orientation from initial motor positions.
+        orientations = self._compute_orientations_from_motor_positions(
+            motor_positions=motor_positions,
+            device=device,
+        )
 
-            # The kinematic system is calibrated such that the mirror normals point south (0, -1, 0) ENU in its reference position.
-            concentrator_normals = orientations @ self.kinematics_standard_orientation
+        for _ in range(max_num_iterations):
+            # In the reference pose, the mirror normals point along the reference normal (south in the heliostat-local
+            # frame); the orientations map this into the world frame.
+            concentrator_normals = orientations @ self.reference_normal
             concentrator_origins = orientations @ self.homogeneous_origin
 
             # Calculate desired normal from ray direction and aim point.
@@ -628,7 +730,13 @@ class RigidBody(Kinematics):
             motor_positions = self._compute_motor_positions_from_normal(
                 normals=desired_concentrator_normals, device=device
             )
+            # Keep orientations consistent with the latest motor positions (also when the loop
+            # ends because max_num_iterations is reached).
+            orientations = self._compute_orientations_from_motor_positions(
+                motor_positions=motor_positions,
+                device=device,
+            )
 
         self.active_motor_positions = motor_positions
 
-        return orientations @ self.initial_orientation_offsets
+        return orientations @ self.surface_to_reference_rotation

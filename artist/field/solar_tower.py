@@ -1,4 +1,5 @@
 import logging
+import math
 from collections.abc import Sequence
 from typing import cast
 
@@ -6,6 +7,7 @@ import h5py
 import torch
 from typing_extensions import Self
 
+from artist.field.tower_occlusion import TowerOcclusion
 from artist.field.tower_target_areas import TowerTargetAreas
 from artist.field.tower_target_areas_cylindrical import TowerTargetAreasCylindrical
 from artist.field.tower_target_areas_planar import TowerTargetAreasPlanar
@@ -38,6 +40,8 @@ class SolarTower:
         Mapping from a target area name to its global integer index.
     index_to_target_area : list[tuple[TowerTargetAreas, int]]
         Mapping from a global target area index to the corresponding target area object.
+    tower_occlusion : TowerOcclusion | None
+        Occlusion primitives of the tower structure that shade heliostats (None means tower shading is deactivated).
 
     Methods
     -------
@@ -50,6 +54,7 @@ class SolarTower:
     def __init__(
         self,
         target_areas: Sequence[TowerTargetAreas],
+        tower_occlusion: TowerOcclusion | None = None,
         device: torch.device | None = None,
     ) -> None:
         """
@@ -60,6 +65,9 @@ class SolarTower:
         target_areas : Sequence[TowerTargetAreas]
             A list containing all target area groups. The expected order is planar
             target areas first, followed by cylindrical target areas.
+        tower_occlusion : TowerOcclusion | None
+            Occlusion primitives of the tower structure that shade heliostats.
+            None means tower shading is deactivated (default is None).
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ``ARTIST`` will automatically select the most appropriate
@@ -68,6 +76,7 @@ class SolarTower:
         device = get_device(device=device)
 
         self.target_areas = target_areas
+        self.tower_occlusion = tower_occlusion
         self.number_of_target_area_types = len(self.target_areas)
         self.number_of_target_areas_per_type = torch.tensor(
             [
@@ -129,6 +138,7 @@ class SolarTower:
     def get_centers_of_target_areas(
         self,
         target_area_indices: torch.Tensor,
+        positions: torch.Tensor | None = None,
         device: torch.device | None = None,
     ) -> torch.Tensor:
         """
@@ -144,6 +154,8 @@ class SolarTower:
             Global target area indices (planar first, cylindrical second) for which
             to retrieve the center coordinates.
             Shape is ``[number_of_active_heliostats]``.
+        positions : torch.Tensor | None = None
+            Heliostat positions, used to infer aim point for full cylinder receivers.
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ``ARTIST`` will automatically select the most appropriate
@@ -179,10 +191,31 @@ class SolarTower:
                 TowerTargetAreasCylindrical,
                 self.target_areas[indices.cylindrical_target_areas],
             )
-            centers[~planar_mask] = (
-                cylindrical.centers[cylinder_indices]
-                + cylindrical.radii[cylinder_indices][:, None]
-                * cylindrical.normals[cylinder_indices]
-            )
+
+            if cylindrical.opening_angles[0] == 2 * math.pi:
+                if positions is None:
+                    raise ValueError(
+                        "Heliostat positions are required for cylinder target areas."
+                    )
+                cylinder_centers = cylindrical.centers[cylinder_indices, :3]
+                cylinder_axes = cylindrical.axes[cylinder_indices, :3]
+                to_heliostat = positions[~planar_mask, :3] - cylinder_centers
+                radial = (
+                    to_heliostat
+                    - (to_heliostat * cylinder_axes).sum(-1, keepdim=True)
+                    * cylinder_axes
+                )
+                radial = radial / radial.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+                centers[~planar_mask, :3] = (
+                    cylinder_centers
+                    + cylindrical.radii[cylinder_indices][:, None] * radial
+                )
+            else:
+                centers[~planar_mask] = (
+                    cylindrical.centers[cylinder_indices]
+                    + cylindrical.radii[cylinder_indices][:, None]
+                    * cylindrical.normals[cylinder_indices]
+                )
+
         centers[:, 3] = 1.0
         return centers
