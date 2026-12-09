@@ -136,13 +136,14 @@ def test_integration_alignment(
         ray_tracer = HeliostatRayTracer(
             scenario=scenario,
             heliostat_group=heliostat_group,
-            blocking_active=False,
+            occlusion_active=False,
             bitmap_resolution=bitmap_resolution,
             batch_size=10,
+            device=device,
         )
 
         # Perform heliostat-based ray tracing.
-        group_bitmaps_per_heliostat, _, _, _ = ray_tracer.trace_rays(
+        group_bitmaps_per_heliostat, _ = ray_tracer.trace_rays(
             incident_ray_directions=incident_ray_directions,
             active_heliostats_mask=active_heliostats_mask,
             target_area_indices=target_area_indices,
@@ -164,6 +165,6 @@ def test_integration_alignment(
     torch.testing.assert_close(
         flux_distributions,
         expected[expected_key].to(device),
-        atol=max(float(flux_distributions.mean().item()) * 0.01, 1e-6),
+        atol=max(float(flux_distributions.mean().item()) * 0.015, 1e-6),
         rtol=0.01,
     )

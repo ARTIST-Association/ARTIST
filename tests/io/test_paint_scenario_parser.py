@@ -198,7 +198,7 @@ def test_extract_paint_tower_measurements(
                         ],
                     ]
                 ),
-                torch.tensor([-0.802500069141, -0.436184167862, 0.000000000000]),
+                torch.tensor([-0.802500069141, -0.487499952316, 0.000000000000]),
             ],
         ),
     ],
@@ -468,7 +468,7 @@ def test_extract_paint_heliostats_fitted_surface(
                         ],
                     ]
                 ),
-                torch.tensor([-0.802500069141, -0.436184167862, 0.000000000000]),
+                torch.tensor([-0.802500069141, -0.487499952316, 0.000000000000]),
             ],
             [
                 torch.tensor(

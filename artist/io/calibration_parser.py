@@ -1,5 +1,6 @@
 import logging
 import pathlib
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -7,9 +8,11 @@ import torchvision
 from PIL import Image
 
 from artist.field.heliostat_group import HeliostatGroup
-from artist.scenario.scenario import Scenario
 from artist.util import indices
 from artist.util.env import get_device
+
+if TYPE_CHECKING:
+    from artist.scenario.scenario import Scenario
 
 log = logging.getLogger(__name__)
 """A logger for the calibration data parser."""
@@ -52,7 +55,7 @@ class CalibrationDataParser:
             tuple[str, list[pathlib.Path], list[pathlib.Path]]
         ],
         heliostat_group: HeliostatGroup,
-        scenario: Scenario,
+        scenario: "Scenario",
         bitmap_resolution: torch.Tensor = torch.tensor(
             [
                 indices.bitmap_resolution,

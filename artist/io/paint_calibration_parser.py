@@ -2,6 +2,7 @@ import json
 import logging
 import pathlib
 from collections import Counter, defaultdict
+from typing import TYPE_CHECKING
 
 import paint.util.paint_mappings as paint_mappings
 import torch
@@ -9,9 +10,11 @@ import torch
 from artist.field.heliostat_group import HeliostatGroup
 from artist.geometry import coordinates
 from artist.io.calibration_parser import CalibrationDataParser
-from artist.scenario.scenario import Scenario
 from artist.util import indices
 from artist.util.env import get_device
+
+if TYPE_CHECKING:
+    from artist.scenario.scenario import Scenario
 
 log = logging.getLogger(__name__)
 """A logger for the paint calibration data parser."""
@@ -73,7 +76,7 @@ class PaintCalibrationDataParser(CalibrationDataParser):
             tuple[str, list[pathlib.Path], list[pathlib.Path]]
         ],
         heliostat_group: HeliostatGroup,
-        scenario: Scenario,
+        scenario: "Scenario",
         bitmap_resolution: torch.Tensor = torch.tensor(
             [
                 indices.bitmap_resolution,

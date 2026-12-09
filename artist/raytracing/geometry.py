@@ -45,8 +45,10 @@ def line_plane_intersections(
     rays: Rays,
     points_at_ray_origins: torch.Tensor,
     target_areas: TowerTargetAreasPlanar,
-    target_area_indices: torch.Tensor | None = None,
+    target_area_indices: torch.Tensor,
+    active_mask: torch.Tensor,
     bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
+    bitmap_margin: int = 0,
     device: torch.device | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """
@@ -67,6 +69,9 @@ def line_plane_intersections(
         Shape is ``[number_of_active_heliostats]``.
     bitmap_resolution : torch.Tensor | None
         Bitmap resolution (default is ``torch.tensor([256,256])``).
+    bitmap_margin : int
+        Number of extra pixels extending the original bitmap (default is 0).
+        The original pixels are shifted by this margin, so the target area lies within the inner part of the bitmap.
     device : torch.device | None
         The device on which to perform computations or load tensors and models (default is None).
         If None, ``ARTIST`` will automatically select the most appropriate
@@ -84,26 +89,20 @@ def line_plane_intersections(
         Intersection distances.
         Shape is ``[number_of_active_heliostats, number_of_rays, number_of_combined_surface_points_all_facets]``.
     torch.Tensor
-        Absolute intensities of the rays hitting the target planes.
+        Intensities of the rays hitting the target planes.
         Shape is ``[number_of_active_heliostats, number_of_rays, number_of_combined_surface_points_all_facets]``.
     """
     device = get_device(device=device)
     bitmap_resolution = bitmap_resolution.to(device)
 
-    if target_area_indices is None:
-        target_area_indices = torch.zeros(
-            points_at_ray_origins.shape[indices.heliostat_dimension],
-            dtype=torch.int32,
-            device=device,
-        )
-
     # Extract 3D data.
-    ray_directions = rays.ray_directions[..., :3]
-    ray_origins = points_at_ray_origins[..., :3]
-    plane_normals = target_areas.normals[target_area_indices][..., :3]
-    plane_centers = target_areas.centers[target_area_indices][..., :3]
+    target_area_indices = target_area_indices[active_mask]
+    ray_directions = rays.ray_directions[active_mask, :, :, :3]
+    ray_magnitudes = rays.ray_magnitudes[active_mask]
+    ray_origins = points_at_ray_origins[active_mask, :, :3]
+    plane_normals = target_areas.normals[target_area_indices, :3]
+    plane_centers = target_areas.centers[target_area_indices, :3]
 
-    # Use Lambert’s Cosine Law to calculate the relative intensities of the reflected rays on the planes.
     # Compute the alignment of the rays with the plane normals using the dot product.
     # In our raytracing process, the plane normals point away from the planes, which is usually the opposite
     # direction of the rays.
@@ -113,10 +112,8 @@ def line_plane_intersections(
     # - A zero dot product indicates the ray is parallel to the plane (invalid).
     # - A positive dot product indicates the ray hits the back face of the plane (invalid).
     # The front-facing mask selects only rays hitting the front of the plane.
-    angle_based_intensities = (ray_directions * plane_normals[:, None, None, :]).sum(
-        dim=-1
-    )
-    front_facing_mask = angle_based_intensities < 0.0
+    dot = (ray_directions * plane_normals[:, None, None, :]).sum(dim=-1)
+    front_facing_mask = dot < 0.0
 
     # Calculate the intersections on the plane of each ray.
     # First, calculate the projections of the ray origins onto the planes' normals.
@@ -127,16 +124,13 @@ def line_plane_intersections(
         (plane_centers[:, None, :] - ray_origins) * plane_normals[:, None, :]
     ).sum(dim=-1)[:, None, :]
 
-    safe_denominator = torch.where(front_facing_mask, angle_based_intensities, 1.0)
+    safe_denominator = torch.where(front_facing_mask, dot, 1.0)
     intersection_distances = (numerator / safe_denominator) * front_facing_mask
 
     intersections = (
         ray_origins[:, None, :, :]
         + ray_directions * intersection_distances[:, :, :, None]
     )
-
-    # Flip the sign of the intensities, so that valid rays have a positive intensity.
-    intensities = rays.ray_magnitudes * -angle_based_intensities
 
     # Determine the E- and U-positions of the rays' intersections with the target areas' planes, scaled to the
     # bitmap resolutions. Here, we decide that the bottom left corner of the 2D bitmap is the origin of the flux
@@ -176,24 +170,34 @@ def line_plane_intersections(
     # Filter out rays that are out of bounds of the target plane dimensions. Previously an infinite plane was considered.
     # Also filter out rays that hit the backside of the target or rays that are parallel to the target.
     valid_mask = (
-        (0 <= bitmap_intersections_e)
-        & (bitmap_intersections_e <= bitmap_resolution[indices.unbatched_bitmap_e] - 1)
-        & (0 <= bitmap_intersections_u)
-        & (bitmap_intersections_u <= bitmap_resolution[indices.unbatched_bitmap_u] - 1)
+        (-bitmap_margin <= bitmap_intersections_e)
+        & (
+            bitmap_intersections_e
+            <= bitmap_resolution[indices.unbatched_bitmap_e] - 1 + bitmap_margin
+        )
+        & (-bitmap_margin <= bitmap_intersections_u)
+        & (
+            bitmap_intersections_u
+            <= bitmap_resolution[indices.unbatched_bitmap_u] - 1 + bitmap_margin
+        )
         & front_facing_mask
     )
+
+    # Shift the pixels by the margin, so that the target area lies within the inner part of the bitmap.
+    bitmap_intersections_e = bitmap_intersections_e + bitmap_margin
+    bitmap_intersections_u = bitmap_intersections_u + bitmap_margin
 
     bitmap_intersections_e = bitmap_intersections_e * valid_mask
     bitmap_intersections_u = bitmap_intersections_u * valid_mask
     intersection_distances = intersection_distances * valid_mask
-    intensities = intensities * valid_mask
+    intensities = ray_magnitudes * valid_mask
 
     # The column indices need to be flipped because the more intuitive way to look at flux prediction
     # bitmaps is to imagine oneself to stand in the heliostat field looking at the receiver.
     # This means that we look at the backside of the flux images. This corresponds to a flip of left and right,
     # i.e., subtracting the intersections from the total E-resolution to flip left and right.
     bitmap_intersections_e = (
-        bitmap_resolution[indices.unbatched_bitmap_e] - 1
+        bitmap_resolution[indices.unbatched_bitmap_e] - 1 + 2 * bitmap_margin
     ) - bitmap_intersections_e
 
     return (
@@ -208,8 +212,10 @@ def line_cylinder_intersections(
     rays: Rays,
     points_at_ray_origins: torch.Tensor,
     target_areas: TowerTargetAreasCylindrical,
-    target_area_indices: torch.Tensor | None = None,
+    target_area_indices: torch.Tensor,
+    active_mask: torch.Tensor,
     bitmap_resolution: torch.Tensor = torch.tensor([256, 256]),
+    bitmap_margin: int = 0,
     device: torch.device | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     """
@@ -249,6 +255,9 @@ def line_cylinder_intersections(
         Shape is ``[number_of_active_heliostats]``.
     bitmap_resolution : torch.Tensor
         Bitmap resolution (default is ``torch.tensor([256,256])``).
+    bitmap_margin : int
+        Number of extra pixels extending the original bitmap (default is 0).
+        The original pixels are shifted by this margin, so the target area lies within the inner part of the bitmap.
     device : torch.device | None
         The device on which to perform computations or load tensors and models (default is None).
         If None, ``ARTIST`` will automatically select the most appropriate
@@ -269,7 +278,7 @@ def line_cylinder_intersections(
         Shape is ``[number_of_active_heliostats, number_of_rays, number_of_combined_surface_points_all_facets]``.
         Invalid rays are 0.
     torch.Tensor
-        Lambert-weighted hit intensities:
+        Intensities:
         ray_magnitudes * max(0, -dot(ray_dir_local, normal_local)).
         Shape is ``[number_of_active_heliostats, number_of_rays, number_of_combined_surface_points_all_facets]``.
         Invalid rays are 0.
@@ -277,20 +286,15 @@ def line_cylinder_intersections(
     device = get_device(device=device)
     bitmap_resolution = bitmap_resolution.to(device)
 
-    if target_area_indices is None:
-        target_area_indices = torch.zeros(
-            points_at_ray_origins.shape[indices.heliostat_dimension],
-            dtype=torch.int32,
-            device=device,
-        )
-
-    origins = points_at_ray_origins[:, :, :3]
-    directions = rays.ray_directions[:, :, :, :3]
+    target_area_indices = target_area_indices[active_mask]
+    origins = points_at_ray_origins[active_mask, :, :3]
+    directions = rays.ray_directions[active_mask, :, :, :3]
+    ray_magnitudes = rays.ray_magnitudes[active_mask]
 
     # Receiver definition.
-    cylinder_axes = target_areas.axes[target_area_indices][:, :3]
-    cylinder_normals = target_areas.normals[target_area_indices][:, :3]
-    cylinder_centers = target_areas.centers[target_area_indices][:, :3]
+    cylinder_axes = target_areas.axes[target_area_indices, :3]
+    cylinder_normals = target_areas.normals[target_area_indices, :3]
+    cylinder_centers = target_areas.centers[target_area_indices, :3]
     radii = target_areas.radii[target_area_indices]
     heights = target_areas.heights[target_area_indices]
     opening_angles = target_areas.opening_angles[target_area_indices]
@@ -384,31 +388,62 @@ def line_cylinder_intersections(
     normals_local = torch.stack([x, y, torch.zeros_like(x)], dim=-1)
     normals_local = normals_local / torch.norm(normals_local, dim=-1, keepdim=True)
 
-    # Lambert cosine law for ray magnitudes.
-    angle_based_intensities = (
-        (-directions_local * normals_local).sum(dim=-1).clamp(min=0.0)
-    )
-
     # Height and angle of intersections.
     # We want all coordinates of the cylinder intersections to be positive for the bitmap calculation.
     # Initially the cylinder center is defined as the center of mass (halfway between top and bottom, on the cylinder axis.), therefore
     # z-values range from negative half cylinder height to positive half the cylinder height, therefore we add half the cylinder height
     # to all z-values.
     z = z + heights.view(-1, 1, 1) / 2
-    # Initially angles are defined 0° towards positive east axis, we want to define 0° as where the normal vector points towards.
-    angles = torch.atan2(y, x) - (
-        torch.atan2(
-            cylinder_normals[:, indices.cylinder_local_y].view(-1, 1, 1),
-            cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
+    # Initially angles are defined 0° towards positive east axis. We shift them so that the opening is [0, opening_angle],
+    # centered on the direction the normal vector points towards, and wrap them into [0, 2*pi).
+    relative_angles = torch.atan2(y, x) - torch.atan2(
+        cylinder_normals[:, indices.cylinder_local_y].view(-1, 1, 1),
+        cylinder_normals[:, indices.cylinder_local_x].view(-1, 1, 1),
+    )
+    angles = torch.remainder(
+        relative_angles + opening_angles.view(-1, 1, 1) / 2, 2 * torch.pi
+    )
+    is_full_cylinder = opening_angles.view(-1, 1, 1) >= (2 * torch.pi - 1e-5)
+
+    # Margin in physical units (one pixel spans height / (resolution - 1) and opening_angle / (resolution - 1)).
+    margin_height = (
+        bitmap_margin
+        * heights.view(-1, 1, 1)
+        / (bitmap_resolution[indices.unbatched_bitmap_u] - 1)
+    )
+    margin_angle = (
+        bitmap_margin
+        * opening_angles.view(-1, 1, 1)
+        / (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
+    )
+
+    if bitmap_margin > 0:
+        # Angles are measured from the sector center in (-pi, pi]. Rays slightly
+        # outside of the sector get small negative angles instead of angles close to 2 * pi.
+        # Cylinder sectors with a margin need special handling. Rays hitting the receiver close to 0°
+        # but outside the bounds of the target are wrapped around. For example a ray hitting at -1° is
+        # wrapped as 359°, with a margin this puts the ray on the wrong side of the cylinder sector and
+        # produces gradients on the wrong side.
+        angles = torch.where(
+            is_full_cylinder,
+            angles,
+            torch.remainder(relative_angles + torch.pi, 2 * torch.pi)
+            - torch.pi
+            + opening_angles.view(-1, 1, 1) / 2,
         )
-        - (opening_angles.view(-1, 1, 1) / 2)
+
+    # A full cylinder has no angle edges, so the margin only applies to the height.
+    angle_valid = torch.where(
+        is_full_cylinder,
+        torch.ones_like(angles, dtype=torch.bool),
+        (angles >= -margin_angle)
+        & (angles <= opening_angles.view(-1, 1, 1) + margin_angle),
     )
 
     intersections_on_target = (
-        (z >= 0)
-        & (z <= heights.view(-1, 1, 1))
-        & (angles >= 0)
-        & (angles <= opening_angles.view(-1, 1, 1))
+        (z >= -margin_height)
+        & (z <= heights.view(-1, 1, 1) + margin_height)
+        & angle_valid
     )
 
     bitmap_intersections_u = (
@@ -420,22 +455,17 @@ def line_cylinder_intersections(
         * (bitmap_resolution[indices.unbatched_bitmap_e] - 1)
     )
 
+    # Shift the pixel coordinates by the margin, so that the target lies in the inner part of the bitmap.
+    bitmap_intersections_e = bitmap_intersections_e + bitmap_margin
+    bitmap_intersections_u = bitmap_intersections_u + bitmap_margin
+
     # Filter out rays that are out of bounds of the target dimensions. Previously, an infinite plane was considered.
-    bitmap_intersections_e = (
-        bitmap_intersections_e * intersections_on_target * valid_distances
-    )
-    bitmap_intersections_u = (
-        bitmap_intersections_u * intersections_on_target * valid_distances
-    )
-    intersection_distances = (
-        intersection_distances * intersections_on_target * valid_distances
-    )
-    intensities = (
-        rays.ray_magnitudes
-        * angle_based_intensities
-        * intersections_on_target
-        * valid_distances
-    )
+    valid = intersections_on_target & valid_distances
+
+    bitmap_intersections_e = bitmap_intersections_e * valid
+    bitmap_intersections_u = bitmap_intersections_u * valid
+    intersection_distances = intersection_distances * valid
+    intensities = ray_magnitudes * valid
 
     return (
         bitmap_intersections_e,
