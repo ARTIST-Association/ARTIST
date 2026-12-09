@@ -5,8 +5,11 @@ import torch
 
 from artist.geometry import rotations
 from artist.util import constants, indices
-from artist.util.config import FacetConfig, SurfaceConfig
+from artist.util.config import FacetConfig, MirrorConfig, SurfaceConfig
 from artist.util.env import get_device
+
+log = logging.getLogger(__name__)
+"""A logger for the HDF5 scenario parser."""
 
 
 def surface_config(
@@ -74,6 +77,39 @@ def surface_config(
         for facet in facet_config.keys()
     ]
     return SurfaceConfig(facet_list=facet_list)
+
+
+def mirror_config(scenario_file: h5py.File) -> MirrorConfig:
+    """
+    Load the optical mirror properties of the heliostats from an HDF5 scenario file.
+
+    The properties are stored as attributes of the heliostat group. Properties that are not defined in the
+    scenario, e.g., in scenarios generated with older versions of ``ARTIST``, fall back to their defaults.
+
+    Parameters
+    ----------
+    scenario_file : h5py.File
+        The opened scenario HDF5 file containing the information.
+
+    Returns
+    -------
+    MirrorConfig
+        The optical mirror properties.
+    """
+    heliostat_attributes = scenario_file[constants.heliostat_key].attrs
+    properties = {}
+    for key, default in (
+        (constants.mirror_roughness, constants.default_mirror_roughness),
+        (constants.mirror_reflectivity, constants.default_mirror_reflectivity),
+    ):
+        if key in heliostat_attributes:
+            properties[key] = float(heliostat_attributes[key])
+        else:
+            log.warning(
+                f"No {key} defined for the heliostats in this scenario, using the default value {default}. "
+            )
+            properties[key] = default
+    return MirrorConfig(**properties)
 
 
 def kinematics_deviations(

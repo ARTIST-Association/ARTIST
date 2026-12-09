@@ -4,6 +4,7 @@ import torch
 
 from artist.field.heliostat_group import HeliostatGroup
 from artist.field.kinematics_rigid_body import RigidBody
+from artist.util import constants
 from artist.util.env import get_device
 
 log = logging.getLogger(__name__)
@@ -96,6 +97,8 @@ class HeliostatGroupRigidBody(HeliostatGroup):
         kinematics_rotation_deviation_parameters: torch.Tensor,
         actuator_parameters_non_optimizable: torch.Tensor,
         actuator_parameters_optimizable: torch.Tensor = torch.tensor([]),
+        mirror_roughness: float = constants.default_mirror_roughness,
+        mirror_reflectivity: float = constants.default_mirror_reflectivity,
         device: torch.device | None = None,
     ) -> None:
         """
@@ -137,6 +140,11 @@ class HeliostatGroupRigidBody(HeliostatGroup):
             The optimizable actuator parameters.
             Shape is ``[number_of_heliostats, 2, 2]`` for linear actuators
             or ``[]`` for ideal actuators (default is ``torch.tensor([])``).
+        mirror_roughness : float
+            Additional scattering of the reflected rays in mrad (standard deviation per direction).
+            A surface property independent of the sun shape (default is 1.0).
+        mirror_reflectivity : float
+            The fraction of the incident power that is reflected by the mirror surface, between 0 and 1 (default is 0.935).
         device : torch.device | None
             The device on which to perform computations or load tensors and models (default is None).
             If None, ``ARTIST`` will automatically select the most appropriate
@@ -152,6 +160,8 @@ class HeliostatGroupRigidBody(HeliostatGroup):
             initial_orientations=initial_orientations,
             nurbs_control_points=nurbs_control_points,
             nurbs_degrees=nurbs_degrees,
+            mirror_roughness=mirror_roughness,
+            mirror_reflectivity=mirror_reflectivity,
             device=device,
         )
 

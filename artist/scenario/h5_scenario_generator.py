@@ -324,3 +324,11 @@ class H5ScenarioGenerator:
                     heliostats_config=f.create_group(constants.heliostat_key),
                     columns=columns,
                 )
+
+            # Include the optical mirror properties, which apply to all heliostats, as attributes of the heliostats.
+            heliostats_config = f.require_group(constants.heliostat_key)
+            for (
+                key,
+                value,
+            ) in self.heliostat_list_config.mirror_config.create_mirror_dict().items():
+                heliostats_config.attrs[key] = value

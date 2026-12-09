@@ -194,12 +194,7 @@ ray_tracer = HeliostatRayTracer(
 )
 
 # Perform heliostat-based ray tracing.
-(
-    image_south,
-    _,
-    _,
-    _,
-) = ray_tracer.trace_rays(
+image_south, _ = ray_tracer.trace_rays(
     incident_ray_directions=incident_ray_directions,
     active_heliostats_mask=active_heliostats_mask,
     target_area_indices=target_area_indices,
@@ -260,12 +255,7 @@ def align_and_trace_rays(
     )
 
     # Perform heliostat-based ray tracing.
-    (
-        bitmaps,
-        _,
-        _,
-        _,
-    ) = ray_tracer.trace_rays(
+    bitmaps, _ = ray_tracer.trace_rays(
         incident_ray_directions=light_direction,
         active_heliostats_mask=active_heliostats_mask,
         target_area_indices=target_area_indices,
