@@ -115,26 +115,3 @@ def enforce_determinism() -> Generator[None, None, None]:
     )
 
     yield
-
-
-# Temporary for the stacked PRs: expected_test_data.pt is regenerated in the last PR of the stack.
-_TESTS_WITH_OUTDATED_REFERENCE_DATA = {
-    "test_integration_alignment",
-    "test_blocking_integration",
-    "test_ray_extinction",
-    "test_aim_point_optimizer",
-    "test_checkpointing_matches_no_checkpointing",
-    "test_kinematics_reconstructor",
-    "test_surface_reconstructor",
-}
-
-
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    for item in items:
-        if getattr(item, "originalname", item.name) in _TESTS_WITH_OUTDATED_REFERENCE_DATA:
-            item.add_marker(
-                pytest.mark.xfail(
-                    reason="Reference data is regenerated in the last PR of the stack.",
-                    strict=False,
-                )
-            )

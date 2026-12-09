@@ -239,14 +239,6 @@ utis_crop_height = 6
 """Key to access the crop height used in utis."""
 
 data_parser = "data_parser"
-initial_learning_rate_rotation_deviation = "initial_learning_rate_rotation_deviation"
-"""Key to access the initial learning rate for the rotation deviations."""
-initial_learning_rate_initial_angles = "initial_learning_rate_initial_angles"
-"""Key to access the initial learning rate for the initial angles."""
-initial_learning_rate_initial_stroke_length = (
-    "initial_learning_rate_initial_stroke_length"
-)
-"""Key to access the initial learning rate for the initial stroke lengths."""
 """Key to access a data parser."""
 heliostat_data_mapping = "heliostat_data_mapping"
 """Key to access a heliostat data mapping."""
@@ -295,8 +287,6 @@ reduce_factor = "reduce_factor"
 patience = "patience"
 """Key to access the patience of a reduce on plateau learning rate scheduler."""
 threshold = "threshold"
-rho_intercept = "rho_intercept"
-"""Key to access rho for the spillage constraint."""
 """Key to access the threshold of a reduce on plateau learning rate scheduler."""
 cooldown = "cooldown"
 """Key to access the cooldown parameter of a reduce on plateau learning rate scheduler."""
