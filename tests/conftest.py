@@ -131,7 +131,10 @@ _TESTS_WITH_OUTDATED_REFERENCE_DATA = {
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
-        if getattr(item, "originalname", item.name) in _TESTS_WITH_OUTDATED_REFERENCE_DATA:
+        if (
+            getattr(item, "originalname", item.name)
+            in _TESTS_WITH_OUTDATED_REFERENCE_DATA
+        ):
             item.add_marker(
                 pytest.mark.xfail(
                     reason="Reference data is regenerated in the last PR of the stack.",
