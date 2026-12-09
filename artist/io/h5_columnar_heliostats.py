@@ -594,6 +594,8 @@ def convert_scenario_to_columnar(
             for key in input_file.keys():
                 if key != constants.heliostat_key:
                     input_file.copy(input_file[key], output_file, key)
-            write_columnar_heliostats(
-                output_file.create_group(constants.heliostat_key), columns
-            )
+            output_heliostats_config = output_file.create_group(constants.heliostat_key)
+            # Keep the attributes of the heliostats, e.g., the optical mirror properties.
+            for key, value in heliostats_config.attrs.items():
+                output_heliostats_config.attrs[key] = value
+            write_columnar_heliostats(output_heliostats_config, columns)
